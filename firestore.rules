@@ -25,7 +25,6 @@ service cloud.firestore {
           .hasOnly(['isOnline', 'lat', 'lng', 'approxLocation', 'lastLocationUpdate'])
         && request.resource.data.status == resource.data.status
         && request.resource.data.isActivated == resource.data.isActivated
-        && request.resource.data.activationCodeHash == resource.data.activationCodeHash
       );
     }
 
@@ -45,6 +44,7 @@ service cloud.firestore {
     match /tripSecrets/{tripId} { allow read, write: if false; }
     match /activationAttempts/{mobile} { allow read, write: if false; }
     match /activationCodeReservations/{reservationId} { allow read, write: if false; }
+    match /driverSecrets/{mobile} { allow read, write: if false; }
     match /tripClaimAttempts/{attemptId} { allow read, write: if false; }
     match /auditEvents/{eventId} {
       allow read: if isAdmin();
