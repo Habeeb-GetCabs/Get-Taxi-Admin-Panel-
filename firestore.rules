@@ -44,6 +44,7 @@ service cloud.firestore {
 
     match /tripSecrets/{tripId} { allow read, write: if false; }
     match /activationAttempts/{mobile} { allow read, write: if false; }
+    match /activationCodeReservations/{reservationId} { allow read, write: if false; }
     match /tripClaimAttempts/{attemptId} { allow read, write: if false; }
     match /auditEvents/{eventId} {
       allow read: if isAdmin();
