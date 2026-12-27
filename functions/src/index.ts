@@ -356,7 +356,7 @@ export const rejectTrip = onCall({ region: REGION, maxInstances: 50 }, async (re
   return { success: true };
 });
 
-/** Account deletion removes the driver's profile and Firebase Auth identity. */
+/** Account deletion removes credentials and profile, and anonymizes retained trip history. */
 export const deleteDriverAccount = onCall({ region: REGION, maxInstances: 10 }, async (request) => {
   const driverUid = requireDriver(request);
   const driverRef = db.collection("drivers").doc(driverUid);
@@ -365,16 +365,50 @@ export const deleteDriverAccount = onCall({ region: REGION, maxInstances: 10 }, 
     .where("status", "in", ["CLAIMED", "ARRIVED", "STARTED"])
     .limit(1).get();
   if (!active.empty) return fail("failed-precondition", "Complete or cancel your active trip before deleting your account.");
+
   const driverSnap = await driverRef.get();
   const reservationId = clean(driverSnap.get("activationCodeReservationId"), 64);
+  const [ownedTrips, rejectedTrips, auditDriverEvents, auditActorEvents] = await Promise.all([
+    db.collection("trips").where("driver_uid", "==", driverUid).get(),
+    db.collection("trips").where("rejected_by", "array-contains", driverUid).get(),
+    db.collection("auditEvents").where("driverUid", "==", driverUid).get(),
+    db.collection("auditEvents").where("actorUid", "==", driverUid).get()
+  ]);
+
+  const tripPatches = new Map<string, { ref: (typeof ownedTrips.docs)[number]["ref"]; data: Record<string, unknown> }>();
+  const mergeTripPatch = (doc: (typeof ownedTrips.docs)[number], data: Record<string, unknown>) => {
+    const current = tripPatches.get(doc.id);
+    tripPatches.set(doc.id, { ref: doc.ref, data: { ...(current?.data ?? {}), ...data } });
+  };
+  for (const doc of ownedTrips.docs) {
+    mergeTripPatch(doc, { driver_uid: null, driver_mobile: "", driver_name: "" });
+  }
+  for (const doc of rejectedTrips.docs) {
+    mergeTripPatch(doc, { rejected_by: FieldValue.arrayRemove(driverUid) });
+  }
+
+  const auditPatches = new Map<string, { ref: (typeof auditDriverEvents.docs)[number]["ref"]; data: Record<string, unknown> }>();
+  const mergeAuditPatch = (doc: (typeof auditDriverEvents.docs)[number], data: Record<string, unknown>) => {
+    const current = auditPatches.get(doc.id);
+    auditPatches.set(doc.id, { ref: doc.ref, data: { ...(current?.data ?? {}), ...data } });
+  };
+  for (const doc of auditDriverEvents.docs) mergeAuditPatch(doc, { driverUid: FieldValue.delete() });
+  for (const doc of auditActorEvents.docs) mergeAuditPatch(doc, { actorUid: "deleted-driver" });
+
+  const writer = db.bulkWriter();
+  for (const item of tripPatches.values()) writer.update(item.ref, item.data);
+  for (const item of auditPatches.values()) writer.update(item.ref, item.data);
+  await writer.close();
+
   await db.runTransaction(async (tx) => {
     if (reservationId) tx.delete(db.collection("activationCodeReservations").doc(reservationId));
+    tx.delete(db.collection("activationAttempts").doc(driverUid));
     tx.delete(driverRef);
   });
+
   try {
     await auth.deleteUser(driverUid);
   } catch (error) {
-    // If the Auth record was already removed, profile deletion is still complete.
     const code = (error as { code?: string }).code;
     if (code !== "auth/user-not-found") throw error;
   }
