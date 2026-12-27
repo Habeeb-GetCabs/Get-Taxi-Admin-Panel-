@@ -75,11 +75,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth) {
+    const firebaseAuth = auth;
+    if (!isFirebaseConfigured || !firebaseAuth) {
       setAuthReady(true);
       return;
     }
-    return onAuthStateChanged(auth, async (user) => {
+    return onAuthStateChanged(firebaseAuth, async (user) => {
       if (!user) {
         setAuthenticated(false);
         setAuthReady(true);
@@ -90,7 +91,7 @@ export default function App() {
         if (token.claims.role === 'admin') {
           setAuthenticated(true);
         } else {
-          await signOut(auth);
+          await signOut(firebaseAuth);
           setAuthenticated(false);
         }
       } catch {
@@ -259,7 +260,7 @@ export default function App() {
     }
   };
 
-  const handleToggleSuspension = async (driver: Driver) => {
+  const handleToggleSuspension = async (driver: Driver): Promise<string | null> => {
     const nextStatus = driver.status === 'suspended' ? 'approved' : 'suspended';
     try {
       const activationCode = await toggleDriverSuspension(driver.id, nextStatus);
@@ -269,6 +270,7 @@ export default function App() {
           : `${driver.name} restored. New activation code: ${activationCode ?? 'contact dispatch'}`,
         'info'
       );
+      return activationCode;
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to update driver status.',
