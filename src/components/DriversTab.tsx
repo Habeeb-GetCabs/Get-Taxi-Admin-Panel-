@@ -23,7 +23,7 @@ interface DriversTabProps {
   nowMs: number;
   onApproveDriver: (driver: Driver) => Promise<string>;
   onRegenerateCode: (driver: Driver) => Promise<string>;
-  onToggleSuspension: (driver: Driver) => Promise<void>;
+  onToggleSuspension: (driver: Driver) => Promise<string | null>;
   onCopyCode: (code: string, driverName: string) => void;
 }
 
