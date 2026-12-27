@@ -97,7 +97,8 @@ export function DriversTab({
   const handleRegenerate = async (driver: Driver) => {
     setBusyMobile(driver.id);
     try {
-      await onRegenerateCode(driver);
+      const code = await onRegenerateCode(driver);
+      setRecentApproval({ mobile: driver.mobile, name: driver.name, activationCode: code });
     } finally {
       setBusyMobile(null);
     }
@@ -106,7 +107,10 @@ export function DriversTab({
   const handleToggleSuspend = async (driver: Driver) => {
     setBusyMobile(driver.id);
     try {
-      await onToggleSuspension(driver);
+      const code = await onToggleSuspension(driver);
+      if (driver.status === 'suspended' && code) {
+        setRecentApproval({ mobile: driver.mobile, name: driver.name, activationCode: code });
+      }
     } finally {
       setBusyMobile(null);
     }
