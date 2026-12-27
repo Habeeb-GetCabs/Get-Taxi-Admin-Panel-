@@ -1,0 +1,347 @@
+import { createHash, randomInt } from "node:crypto";
+import { initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { HttpsError, onCall } from "firebase-functions/v2/https";
+
+initializeApp();
+const db = getFirestore();
+const auth = getAuth();
+const REGION = "asia-south1";
+
+type CallableData = Record<string, unknown>;
+type TripStatus = "OPEN" | "CLAIMED" | "ARRIVED" | "STARTED" | "COMPLETED" | "CANCELLED";
+
+const clean = (value: unknown, max = 300): string =>
+  typeof value === "string" ? value.trim().slice(0, max) : "";
+
+const fail = (code: ConstructorParameters<typeof HttpsError>[0], message: string): never => {
+  throw new HttpsError(code, message);
+};
+
+const sha256 = (value: string): string =>
+  createHash("sha256").update(value, "utf8").digest("hex");
+
+const makeOtp = (): string => String(randomInt(0, 1_000_000)).padStart(6, "0");
+
+function requireAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }): string {
+  if (!request.auth || request.auth.token.role !== "admin") {
+    return fail("permission-denied", "Administrator access is required.");
+  }
+  return request.auth.uid;
+}
+
+function requireDriver(request: { auth?: { uid: string; token: Record<string, unknown> } }): string {
+  if (!request.auth || request.auth.token.role !== "driver") {
+    return fail("permission-denied", "An authenticated driver session is required.");
+  }
+  return request.auth.uid;
+}
+
+function requireObject(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return fail("invalid-argument", label + " must be an object.");
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireMoney(value: unknown, label: string): number {
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) {
+    return fail("invalid-argument", label + " must be a valid non-negative amount.");
+  }
+  return Math.round(amount * 100) / 100;
+}
+
+function audit(actorUid: string, action: string, tripId?: string, driverUid?: string) {
+  return db.collection("auditEvents").add({
+    actorUid, action, tripId: tripId ?? null, driverUid: driverUid ?? null,
+    createdAt: FieldValue.serverTimestamp()
+  });
+}
+
+/**
+ * Public signup creates only a pending driver profile. It cannot approve or activate.
+ * The driver's Firebase Auth identity is provisioned only after activation.
+ */
+export const registerDriver = onCall({ region: REGION, maxInstances: 20 }, async (request) => {
+  const data = requireObject(request.data, "Registration");
+  const mobile = clean(data.mobile, 10).replace(/\D/g, "");
+  const name = clean(data.name, 80);
+  const vehicleType = clean(data.vehicleType, 32);
+  const vehicleNumber = clean(data.vehicleNumber, 24).toUpperCase();
+  const approxLocation = clean(data.approxLocation, 80);
+
+  if (!/^\d{10}$/.test(mobile)) return fail("invalid-argument", "Enter a valid 10-digit mobile number.");
+  if (name.length < 2 || vehicleNumber.length < 4 || !vehicleType) {
+    return fail("invalid-argument", "Name, vehicle type and vehicle number are required.");
+  }
+
+  const ref = db.collection("drivers").doc(mobile);
+  await db.runTransaction(async (tx) => {
+    const existing = await tx.get(ref);
+    if (existing.exists) fail("already-exists", "A driver account already exists for this mobile number.");
+    tx.create(ref, {
+      name, mobile, vehicleType, vehicleNumber,
+      status: "pending", isActivated: false, isOnline: false,
+      lat: 0, lng: 0, approxLocation,
+      createdAt: FieldValue.serverTimestamp(),
+      lastLocationUpdate: FieldValue.serverTimestamp()
+    });
+  });
+  return { success: true, status: "pending" };
+});
+
+/**
+ * Driver activation exchanges the one-time six digit code for a Firebase custom token.
+ * Supports one-time migration of legacy plaintext activationCode fields.
+ */
+export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async (request) => {
+  const data = requireObject(request.data, "Activation");
+  const mobile = clean(data.mobile, 10).replace(/\D/g, "");
+  const code = clean(data.activationCode, 6).replace(/\D/g, "");
+  if (!/^\d{10}$/.test(mobile) || !/^\d{6}$/.test(code)) {
+    return fail("invalid-argument", "Enter your registered mobile number and six-digit activation code.");
+  }
+
+  const driverRef = db.collection("drivers").doc(mobile);
+  const attemptRef = db.collection("activationAttempts").doc(mobile);
+  const now = Date.now();
+
+  const activation = await db.runTransaction(async (tx) => {
+    const [driverSnap, attemptSnap] = await Promise.all([tx.get(driverRef), tx.get(attemptRef)]);
+    if (!driverSnap.exists) return { error: "not-found" as const };
+    const driver = driverSnap.data()!;
+    if (driver.status === "pending") return { error: "pending" as const };
+    if (driver.status === "suspended") return { error: "suspended" as const };
+    if (driver.status !== "approved") return { error: "invalid" as const };
+
+    const attempt = attemptSnap.data();
+    const lockedUntil = Number(attempt?.lockedUntil ?? 0);
+    if (lockedUntil > now) return { error: "locked" as const };
+
+    const storedHash = clean(driver.activationCodeHash, 64);
+    const legacyCode = clean(driver.activationCode, 6);
+    const valid = storedHash
+      ? storedHash === sha256(code)
+      : legacyCode.length === 6 && legacyCode === code;
+
+    if (!valid) {
+      const windowStart = Number(attempt?.windowStart ?? now);
+      const count = windowStart + 15 * 60_000 < now ? 1 : Number(attempt?.count ?? 0) + 1;
+      tx.set(attemptRef, {
+        count, windowStart: windowStart + 15 * 60_000 < now ? now : windowStart,
+        lockedUntil: count >= 8 ? now + 15 * 60_000 : 0
+      });
+      return { error: count >= 8 ? "locked" as const : "invalid" as const };
+    }
+
+    tx.update(driverRef, {
+      isActivated: true,
+      activationCodeHash: FieldValue.delete(),
+      activationCode: FieldValue.delete(),
+      activatedAt: FieldValue.serverTimestamp()
+    });
+    tx.delete(attemptRef);
+    return { error: null };
+  });
+
+  if (activation.error === "pending") return fail("failed-precondition", "Your application is awaiting admin approval.");
+  if (activation.error === "suspended") return fail("permission-denied", "Your driver account is suspended.");
+  if (activation.error === "not-found") return fail("not-found", "No driver account was found for this mobile number.");
+  if (activation.error === "locked") return fail("resource-exhausted", "Too many attempts. Please try again after 15 minutes.");
+  if (activation.error) return fail("unauthenticated", "Invalid activation code.");
+
+  const customToken = await auth.createCustomToken(mobile, { role: "driver" });
+  return { customToken };
+});
+
+/** Admin-only trip creation. OTP hash lives in a private collection, never in client-readable trip data. */
+export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (request) => {
+  const adminUid = requireAdmin(request);
+  const data = requireObject(request.data, "Trip");
+  const customerName = clean(data.customerName, 100);
+  const customerPhone = clean(data.customerPhone, 20);
+  const pickupAddress = clean(data.pickupAddress, 300);
+  const dropAddress = clean(data.dropAddress, 300);
+  const vehicleType = clean(data.vehicleType, 32);
+  const zone = clean(data.zone, 80);
+  const tariffConfig = requireObject(data.tariff_config, "tariff_config");
+  if (!customerName || !/^\+?[0-9 ()-]{7,20}$/.test(customerPhone) || !pickupAddress || !dropAddress || !vehicleType) {
+    return fail("invalid-argument", "Customer, route and vehicle details are required.");
+  }
+  const fare = requireMoney(data.fare, "fare");
+  const otp = makeOtp();
+  const tripRef = db.collection("trips").doc();
+  const tripSecretRef = db.collection("tripSecrets").doc(tripRef.id);
+
+  await db.runTransaction(async (tx) => {
+    tx.create(tripRef, {
+      schemaVersion: 2, status: "OPEN",
+      customer_name: customerName, customer_phone: customerPhone,
+      pickup_address: pickupAddress, drop_address: dropAddress,
+      zone, vehicle_type: vehicleType, fare,
+      tariff_config: tariffConfig,
+      driver_uid: null, driver_mobile: null, driver_name: null,
+      rejected_by: [],
+      created_at: FieldValue.serverTimestamp(),
+      updated_at: FieldValue.serverTimestamp(),
+      created_by: adminUid
+    });
+    tx.create(tripSecretRef, {
+      trip_access_otp_hash: sha256(otp),
+      created_at: FieldValue.serverTimestamp(),
+      created_by: adminUid
+    });
+  });
+  await audit(adminUid, "TRIP_CREATED", tripRef.id);
+  return { tripId: tripRef.id, tripAccessOtp: otp };
+});
+
+/** First eligible driver with the correct OTP wins. The entire claim is server-atomic. */
+export const claimTrip = onCall({ region: REGION, maxInstances: 50 }, async (request) => {
+  const driverUid = requireDriver(request);
+  const data = requireObject(request.data, "Claim");
+  const tripId = clean(data.tripId, 128);
+  const otp = clean(data.tripAccessOtp, 6).replace(/\D/g, "");
+  if (!tripId || !/^\d{6}$/.test(otp)) return fail("invalid-argument", "Trip ID and six-digit trip access OTP are required.");
+
+  const driverRef = db.collection("drivers").doc(driverUid);
+  const tripRef = db.collection("trips").doc(tripId);
+  const secretRef = db.collection("tripSecrets").doc(tripId);
+
+  await db.runTransaction(async (tx) => {
+    const [driverSnap, tripSnap, secretSnap] = await Promise.all([
+      tx.get(driverRef), tx.get(tripRef), tx.get(secretRef)
+    ]);
+    if (!driverSnap.exists) fail("permission-denied", "Driver profile not found.");
+    const driver = driverSnap.data()!;
+    if (driver.status !== "approved" || driver.isActivated !== true || driver.isOnline !== true) {
+      fail("permission-denied", "Only approved, activated and online drivers can claim trips.");
+    }
+    if (!tripSnap.exists || tripSnap.get("status") !== "OPEN") {
+      fail("aborted", "This trip is no longer available.");
+    }
+    if (!secretSnap.exists || secretSnap.get("trip_access_otp_hash") !== sha256(otp)) {
+      fail("permission-denied", "Invalid trip access OTP.");
+    }
+    const trip = tripSnap.data()!;
+    if (String(trip.vehicle_type ?? "").toLowerCase() !== String(driver.vehicleType ?? "").toLowerCase()) {
+      fail("failed-precondition", "This trip requires a different vehicle type.");
+    }
+    tx.update(tripRef, {
+      status: "CLAIMED",
+      driver_uid: driverUid,
+      driver_mobile: driver.mobile ?? driverUid,
+      driver_name: driver.name ?? "",
+      claimed_at: FieldValue.serverTimestamp(),
+      updated_at: FieldValue.serverTimestamp()
+    });
+    tx.delete(secretRef);
+  });
+  await audit(driverUid, "TRIP_CLAIMED", tripId, driverUid);
+  return { success: true, status: "CLAIMED" };
+});
+
+/** Driver lifecycle updates are constrained to the exact next state. */
+export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (request) => {
+  const driverUid = requireDriver(request);
+  const data = requireObject(request.data, "Trip transition");
+  const tripId = clean(data.tripId, 128);
+  const nextStatus = clean(data.nextStatus, 16) as TripStatus;
+  const transitions: Record<string, TripStatus> = {
+    CLAIMED: "ARRIVED", ARRIVED: "STARTED", STARTED: "COMPLETED"
+  };
+  if (!tripId || !Object.hasOwn(transitions, nextStatus)) {
+    return fail("invalid-argument", "A valid trip ID and next lifecycle status are required.");
+  }
+  const tripRef = db.collection("trips").doc(tripId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(tripRef);
+    if (!snap.exists || snap.get("driver_uid") !== driverUid) fail("permission-denied", "This trip does not belong to this driver.");
+    const current = String(snap.get("status"));
+    if (transitions[current] !== nextStatus) fail("failed-precondition", "Invalid trip status transition.");
+    const patch: Record<string, unknown> = { status: nextStatus, updated_at: FieldValue.serverTimestamp() };
+    if (nextStatus === "ARRIVED") patch.arrived_at = FieldValue.serverTimestamp();
+    if (nextStatus === "STARTED") patch.started_at = FieldValue.serverTimestamp();
+    if (nextStatus === "COMPLETED") patch.completed_at = FieldValue.serverTimestamp();
+    if (nextStatus === "COMPLETED" && data.finalFare !== undefined) patch.final_fare = requireMoney(data.finalFare, "finalFare");
+    tx.update(tripRef, patch);
+  });
+  await audit(driverUid, "TRIP_" + nextStatus, tripId, driverUid);
+  return { success: true, status: nextStatus };
+});
+
+/** Admin can adjust the live fare without mutating the per-trip tariff snapshot. */
+export const adminUpdateFare = onCall({ region: REGION }, async (request) => {
+  const adminUid = requireAdmin(request);
+  const data = requireObject(request.data, "Fare update");
+  const tripId = clean(data.tripId, 128);
+  const fare = requireMoney(data.fare, "fare");
+  if (!tripId) return fail("invalid-argument", "Trip ID is required.");
+  const ref = db.collection("trips").doc(tripId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || !["OPEN", "CLAIMED", "ARRIVED", "STARTED"].includes(String(snap.get("status")))) {
+      fail("failed-precondition", "Fare can no longer be edited for this trip.");
+    }
+    tx.update(ref, { fare, fare_updated_by: adminUid, updated_at: FieldValue.serverTimestamp() });
+  });
+  await audit(adminUid, "TRIP_FARE_UPDATED", tripId);
+  return { success: true };
+});
+
+/** Admin-only operations: approve, suspend, reactivate, cancel or reopen a trip. */
+export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (request) => {
+  const adminUid = requireAdmin(request);
+  const data = requireObject(request.data, "Admin action");
+  const action = clean(data.action, 32);
+
+  if (["approveDriver", "suspendDriver", "reactivateDriver"].includes(action)) {
+    const mobile = clean(data.mobile, 10).replace(/\D/g, "");
+    if (!/^\d{10}$/.test(mobile)) return fail("invalid-argument", "A valid driver mobile is required.");
+    const ref = db.collection("drivers").doc(mobile);
+    let activationCode: string | undefined;
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) fail("not-found", "Driver profile not found.");
+      if (action === "suspendDriver") {
+        tx.update(ref, { status: "suspended", isOnline: false, suspendedAt: FieldValue.serverTimestamp() });
+      } else {
+        activationCode = makeOtp();
+        tx.update(ref, {
+          status: "approved", isActivated: false,
+          activationCodeHash: sha256(activationCode),
+          activationCode: FieldValue.delete(),
+          approvedAt: FieldValue.serverTimestamp()
+        });
+      }
+    });
+    await audit(adminUid, action.toUpperCase(), undefined, mobile);
+    return { success: true, ...(activationCode ? { activationCode } : {}) };
+  }
+
+  const tripId = clean(data.tripId, 128);
+  if (!tripId) return fail("invalid-argument", "Trip ID is required.");
+  const ref = db.collection("trips").doc(tripId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) fail("not-found", "Trip not found.");
+    const status = String(snap.get("status"));
+    if (action === "cancelTrip") {
+      if (status === "COMPLETED" || status === "CANCELLED") fail("failed-precondition", "This trip cannot be cancelled.");
+      tx.update(ref, { status: "CANCELLED", cancelled_at: FieldValue.serverTimestamp(), updated_at: FieldValue.serverTimestamp() });
+    } else if (action === "reopenTrip") {
+      if (!["CLAIMED", "ARRIVED"].includes(status)) fail("failed-precondition", "Only a claimed or arrived trip can be reopened.");
+      tx.update(ref, {
+        status: "OPEN", driver_uid: null, driver_mobile: null, driver_name: null,
+        claimed_at: FieldValue.delete(), arrived_at: FieldValue.delete(),
+        updated_at: FieldValue.serverTimestamp()
+      });
+    } else {
+      fail("invalid-argument", "Unsupported admin action.");
+    }
+  });
+  await audit(adminUid, action.toUpperCase(), tripId);
+  return { success: true };
+});
