@@ -126,8 +126,8 @@ export const registerDriver = onCall({ region: REGION, maxInstances: 20 }, async
 });
 
 /**
- * Driver activation exchanges the one-time six digit code for a Firebase custom token.
- * Supports one-time migration of legacy plaintext activationCode fields.
+ * Driver sign-in exchanges the Admin-issued six digit code for a Firebase custom token.
+ * The salted hash remains private until Admin rotates the code; legacy plaintext fields are migrated on first successful use.
  */
 export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async (request) => {
   const data = requireObject(request.data, "Activation");
