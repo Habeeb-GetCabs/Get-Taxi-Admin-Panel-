@@ -177,6 +177,7 @@ export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (re
   const vehicleType = clean(data.vehicleType, 32);
   const zone = clean(data.zone, 80);
   const tariffConfig = requireObject(data.tariff_config, "tariff_config");
+  if (Object.keys(tariffConfig).length === 0) return fail("invalid-argument", "A non-empty per-trip tariff_config is required.");
   if (!customerName || !/^\+?[0-9 ()-]{7,20}$/.test(customerPhone) || !pickupAddress || !dropAddress || !vehicleType || !zone) {
     return fail("invalid-argument", "Customer, route and vehicle details are required.");
   }
