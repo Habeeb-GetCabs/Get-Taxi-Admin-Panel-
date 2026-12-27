@@ -230,6 +230,7 @@ export async function createTrip(payload: CreateTripPayload): Promise<CreatedTri
     approxLocation: payload.approxLocation.trim(),
     vehicleType: payload.vehicleType,
     fare: Number(payload.fare),
+    tariffConfig: payload.tariffConfig,
     status: 'searching' as TripStatus,
     assignedDriverMobile: payload.assignedDriverMobile.trim(),
     assignedDriverName: payload.assignedDriverName.trim(),
@@ -245,12 +246,7 @@ export async function createTrip(payload: CreateTripPayload): Promise<CreatedTri
       zone: newTripData.approxLocation,
       vehicleType: newTripData.vehicleType,
       fare: newTripData.fare,
-      tariff_config: {
-        mode: 'manual_quote',
-        currency: 'INR',
-        quotedFare: newTripData.fare,
-        configuredBy: 'admin'
-      }
+      tariff_config: newTripData.tariffConfig
     });
     return { id: result.tripId, tripAccessOtp: result.tripAccessOtp };
   }
