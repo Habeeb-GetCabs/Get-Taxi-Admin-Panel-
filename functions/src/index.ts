@@ -351,8 +351,8 @@ export const rejectTrip = onCall({ region: REGION, maxInstances: 50 }, async (re
   const tripRef = db.collection("trips").doc(tripId);
   await db.runTransaction(async (tx) => {
     const [driverSnap, tripSnap] = await Promise.all([tx.get(driverRef), tx.get(tripRef)]);
-    if (!driverSnap.exists || driverSnap.get("status") !== "approved" || driverSnap.get("isActivated") !== true) {
-      fail("permission-denied", "An approved, activated driver session is required.");
+    if (!driverSnap.exists || driverSnap.get("status") !== "approved" || driverSnap.get("isActivated") !== true || driverSnap.get("isOnline") !== true) {
+      fail("permission-denied", "An approved, activated and online driver session is required.");
     }
     if (!tripSnap.exists || tripSnap.get("status") !== "OPEN") {
       fail("failed-precondition", "This trip is no longer open.");
