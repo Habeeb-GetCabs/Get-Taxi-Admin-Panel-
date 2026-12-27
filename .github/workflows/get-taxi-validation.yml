@@ -20,15 +20,14 @@ on:
       - "firebase.json"
       - "package.json"
       - "package-lock.json"
+      - ".github/workflows/**"
 
 jobs:
   admin-web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - run: node --version && npm --version
       - run: npm install
       - run: npm run lint
       - run: npm run build
@@ -40,9 +39,6 @@ jobs:
         working-directory: functions
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
+      - run: node --version && npm --version
       - run: npm install
       - run: npm run build
