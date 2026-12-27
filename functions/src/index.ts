@@ -209,10 +209,11 @@ export const claimTrip = onCall({ region: REGION, maxInstances: 50 }, async (req
   const driverRef = db.collection("drivers").doc(driverUid);
   const tripRef = db.collection("trips").doc(tripId);
   const secretRef = db.collection("tripSecrets").doc(tripId);
+  const attemptRef = db.collection("tripClaimAttempts").doc(sha256(tripId + ":" + driverUid));
 
-  await db.runTransaction(async (tx) => {
-    const [driverSnap, tripSnap, secretSnap] = await Promise.all([
-      tx.get(driverRef), tx.get(tripRef), tx.get(secretRef)
+  const claimResult = await db.runTransaction(async (tx) => {
+    const [driverSnap, tripSnap, secretSnap, attemptSnap] = await Promise.all([
+      tx.get(driverRef), tx.get(tripRef), tx.get(secretRef), tx.get(attemptRef)
     ]);
     if (!driverSnap.exists) fail("permission-denied", "Driver profile not found.");
     const driver = driverSnap.data()!;
@@ -222,8 +223,13 @@ export const claimTrip = onCall({ region: REGION, maxInstances: 50 }, async (req
     if (!tripSnap.exists || tripSnap.get("status") !== "OPEN") {
       fail("aborted", "This trip is no longer available.");
     }
+    const attempt = attemptSnap.data();
+    if (Number(attempt?.lockedUntil ?? 0) > Date.now()) return { error: "locked" as const };
     if (!secretSnap.exists || secretSnap.get("trip_access_otp_hash") !== sha256(otp)) {
-      fail("permission-denied", "Invalid trip access OTP.");
+      const start = Number(attempt?.windowStart ?? Date.now());
+      const count = start + 5 * 60_000 < Date.now() ? 1 : Number(attempt?.count ?? 0) + 1;
+      tx.set(attemptRef, { count, windowStart: start + 5 * 60_000 < Date.now() ? Date.now() : start, lockedUntil: count >= 8 ? Date.now() + 5 * 60_000 : 0 });
+      return { error: count >= 8 ? "locked" as const : "invalid" as const };
     }
     const trip = tripSnap.data()!;
     if (String(trip.vehicle_type ?? "").toLowerCase() !== String(driver.vehicleType ?? "").toLowerCase()) {
@@ -238,7 +244,11 @@ export const claimTrip = onCall({ region: REGION, maxInstances: 50 }, async (req
       updated_at: FieldValue.serverTimestamp()
     });
     tx.delete(secretRef);
+    tx.delete(attemptRef);
+    return { error: null };
   });
+  if (claimResult.error === "locked") return fail("resource-exhausted", "Too many OTP attempts. Try again in five minutes.");
+  if (claimResult.error) return fail("permission-denied", "Invalid trip access OTP.");
   await audit(driverUid, "TRIP_CLAIMED", tripId, driverUid);
   return { success: true, status: "CLAIMED" };
 });
@@ -333,7 +343,9 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
       tx.update(ref, { status: "CANCELLED", cancelled_at: FieldValue.serverTimestamp(), updated_at: FieldValue.serverTimestamp() });
     } else if (action === "reopenTrip") {
       if (!["CLAIMED", "ARRIVED"].includes(status)) fail("failed-precondition", "Only a claimed or arrived trip can be reopened.");
+      const zone = clean(data.zone, 80);
       tx.update(ref, {
+        ...(zone ? { zone } : {}),
         status: "OPEN", driver_uid: null, driver_mobile: null, driver_name: null,
         claimed_at: FieldValue.delete(), arrived_at: FieldValue.delete(),
         updated_at: FieldValue.serverTimestamp()
