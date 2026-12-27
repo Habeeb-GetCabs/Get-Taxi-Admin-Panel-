@@ -335,6 +335,7 @@ export const adminUpdateFare = onCall({ region: REGION }, async (request) => {
   const fare = requireMoney(data.fare, "fare");
   if (!tripId) return fail("invalid-argument", "Trip ID is required.");
   const ref = db.collection("trips").doc(tripId);
+  let reopenedOtp: string | undefined;
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || !["OPEN", "CLAIMED", "ARRIVED", "STARTED"].includes(String(snap.get("status")))) {
@@ -386,9 +387,16 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
     if (action === "cancelTrip") {
       if (status === "COMPLETED" || status === "CANCELLED") fail("failed-precondition", "This trip cannot be cancelled.");
       tx.update(ref, { status: "CANCELLED", cancelled_at: FieldValue.serverTimestamp(), updated_at: FieldValue.serverTimestamp() });
+      tx.delete(db.collection("tripSecrets").doc(tripId));
     } else if (action === "reopenTrip") {
       if (!["CLAIMED", "ARRIVED"].includes(status)) fail("failed-precondition", "Only a claimed or arrived trip can be reopened.");
       const zone = clean(data.zone, 80);
+      reopenedOtp = makeOtp();
+      tx.set(db.collection("tripSecrets").doc(tripId), {
+        trip_access_otp_hash: sha256(reopenedOtp),
+        created_at: FieldValue.serverTimestamp(),
+        created_by: adminUid
+      });
       tx.update(ref, {
         ...(zone ? { zone } : {}),
         status: "OPEN", driver_uid: null, driver_mobile: "", driver_name: "",
@@ -400,5 +408,5 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
     }
   });
   await audit(adminUid, action.toUpperCase(), tripId);
-  return { success: true };
+  return { success: true, ...(reopenedOtp ? { tripAccessOtp: reopenedOtp } : {}) };
 });
