@@ -10,7 +10,8 @@ import {
   updateDoc,
   type DocumentData,
 } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../firebase.js';
+import { httpsCallable } from 'firebase/functions';
+import { db, functions, isFirebaseConfigured } from '../firebase.js';
 import type {
   Driver,
   DriverStatus,
@@ -25,6 +26,13 @@ const STORAGE_TRIPS_KEY = 'citycab_dispatch_preview_trips_v1';
 
 const driverListeners = new Set<(drivers: Driver[]) => void>();
 const tripListeners = new Set<(trips: Trip[]) => void>();
+
+async function callBackend<T>(name: string, data: Record<string, unknown>): Promise<T> {
+  if (!functions) throw new Error('Firebase Functions is not configured.');
+  const callable = httpsCallable<Record<string, unknown>, T>(functions, name);
+  const result = await callable(data);
+  return result.data;
+}
 
 function toMillis(value: unknown): number | null {
   if (!value) return null;
@@ -43,7 +51,7 @@ function toMillis(value: unknown): number | null {
 }
 
 function mapDriverDoc(id: string, data: DocumentData): Driver {
-  const vehicle = String(data.vehicleType ?? 'Sedan');
+  const vehicle = String(data.vehicle_type ?? data.vehicleType ?? 'Sedan');
   const status = String(data.status ?? 'pending');
   return {
     id,
@@ -61,20 +69,25 @@ function mapDriverDoc(id: string, data: DocumentData): Driver {
     isOnline: Boolean(data.isOnline),
     lat: Number.isFinite(Number(data.lat)) ? Number(data.lat) : 0,
     lng: Number.isFinite(Number(data.lng)) ? Number(data.lng) : 0,
-    approxLocation: String(data.approxLocation ?? ''),
+    approxLocation: String(data.zone ?? data.approxLocation ?? ''),
     lastLocationUpdate: toMillis(data.lastLocationUpdate),
   };
 }
 
 function mapTripDoc(id: string, data: DocumentData): Trip {
   const vehicle = String(data.vehicleType ?? 'Sedan');
-  const status = String(data.status ?? 'searching');
+  const rawStatus = String(data.status ?? 'searching');
+  const statusMap: Record<string, TripStatus> = {
+    OPEN: 'searching', CLAIMED: 'accepted', ARRIVED: 'arrived', STARTED: 'started',
+    COMPLETED: 'completed', CANCELLED: 'cancelled'
+  };
+  const status = statusMap[rawStatus] ?? rawStatus;
   return {
     id,
-    customerName: String(data.customerName ?? ''),
-    customerPhone: String(data.customerPhone ?? ''),
-    pickupAddress: String(data.pickupAddress ?? ''),
-    dropAddress: String(data.dropAddress ?? ''),
+    customerName: String(data.customer_name ?? data.customerName ?? ''),
+    customerPhone: String(data.customer_phone ?? data.customerPhone ?? ''),
+    pickupAddress: String(data.pickup_address ?? data.pickupAddress ?? ''),
+    dropAddress: String(data.drop_address ?? data.dropAddress ?? ''),
     approxLocation: String(data.approxLocation ?? ''),
     vehicleType: (['Sedan', 'SUV', 'Hatchback', 'Auto'].includes(vehicle)
       ? vehicle
@@ -85,12 +98,12 @@ function mapTripDoc(id: string, data: DocumentData): Trip {
         ? status
         : 'searching'
     ) as TripStatus,
-    assignedDriverMobile: String(data.assignedDriverMobile ?? ''),
-    assignedDriverName: String(data.assignedDriverName ?? ''),
-    rejectedBy: Array.isArray(data.rejectedBy)
-      ? data.rejectedBy.map((item) => String(item))
+    assignedDriverMobile: String(data.driver_mobile ?? data.assignedDriverMobile ?? ''),
+    assignedDriverName: String(data.driver_name ?? data.assignedDriverName ?? ''),
+    rejectedBy: Array.isArray(data.rejected_by ?? data.rejectedBy)
+      ? (data.rejected_by ?? data.rejectedBy as unknown[] as unknown[] as unknown[] as unknown[]).map((item: unknown) => String(item))
       : [],
-    createdAt: toMillis(data.createdAt),
+    createdAt: toMillis(data.created_at ?? data.createdAt),
   };
 }
 
@@ -154,6 +167,7 @@ export function subscribeDrivers(
       (snapshot) => {
         const list = snapshot.docs.map((snap) => mapDriverDoc(snap.id, snap.data()));
         list.sort((a, b) => a.name.localeCompare(b.name));
+        list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
         onData(list);
       },
       (err) => {
@@ -174,7 +188,7 @@ export function subscribeTrips(
   onError: (message: string) => void
 ): () => void {
   if (isFirebaseConfigured && db) {
-    const q = query(collection(db, 'trips'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'trips'));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -206,7 +220,9 @@ export interface CreateTripPayload {
   assignedDriverName: string;
 }
 
-export async function createTrip(payload: CreateTripPayload): Promise<string> {
+export interface CreatedTripResult { id: string; tripAccessOtp?: string; }
+
+export async function createTrip(payload: CreateTripPayload): Promise<CreatedTripResult> {
   const newTripData = {
     customerName: payload.customerName.trim(),
     customerPhone: payload.customerPhone.trim(),
@@ -222,11 +238,22 @@ export async function createTrip(payload: CreateTripPayload): Promise<string> {
   };
 
   if (isFirebaseConfigured && db) {
-    const docRef = await addDoc(collection(db, 'trips'), {
-      ...newTripData,
-      createdAt: serverTimestamp(),
+    const result = await callBackend<{ tripId: string; tripAccessOtp: string }>('createTrip', {
+      customerName: newTripData.customerName,
+      customerPhone: newTripData.customerPhone,
+      pickupAddress: newTripData.pickupAddress,
+      dropAddress: newTripData.dropAddress,
+      zone: newTripData.approxLocation,
+      vehicleType: newTripData.vehicleType,
+      fare: newTripData.fare,
+      tariff_config: {
+        mode: 'manual_quote',
+        currency: 'INR',
+        quotedFare: newTripData.fare,
+        configuredBy: 'admin'
+      }
     });
-    return docRef.id;
+    return { id: result.tripId, tripAccessOtp: result.tripAccessOtp };
   }
 
   const trips = loadPreviewTrips();
@@ -237,12 +264,12 @@ export async function createTrip(payload: CreateTripPayload): Promise<string> {
     createdAt: Date.now(),
   };
   savePreviewTrips([trip, ...trips]);
-  return id;
+  return { id };
 }
 
 export async function updateTripFare(tripId: string, fare: number): Promise<void> {
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, 'trips', tripId), { fare: Number(fare) });
+    await callBackend('adminUpdateFare', { tripId, fare: Number(fare) });
     return;
   }
 
@@ -268,7 +295,7 @@ export async function reassignTrip(
   }
 
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, 'trips', tripId), patch);
+    await callBackend('adminManage', { action: 'reopenTrip', tripId });
     return;
   }
 
@@ -290,7 +317,7 @@ export async function reassignTrip(
 
 export async function cancelTrip(tripId: string): Promise<void> {
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, 'trips', tripId), { status: 'cancelled' });
+    await callBackend('adminManage', { action: 'cancelTrip', tripId });
     return;
   }
 
@@ -303,14 +330,10 @@ export async function cancelTrip(tripId: string): Promise<void> {
 export async function approveDriver(
   driverMobileId: string,
   activationCode: string
-): Promise<void> {
+ ): Promise<string> {
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, 'drivers', driverMobileId), {
-      status: 'approved',
-      activationCode,
-      isActivated: false,
-    });
-    return;
+    const result = await callBackend<{ activationCode: string }>('adminManage', { action: 'approveDriver', mobile: driverMobileId });
+    return result.activationCode;
   }
 
   const drivers = loadPreviewDrivers();
@@ -321,18 +344,16 @@ export async function approveDriver(
         : driver
     )
   );
+  return activationCode;
 }
 
 export async function regenerateDriverCode(
   driverMobileId: string,
   activationCode: string
-): Promise<void> {
+ ): Promise<string> {
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, 'drivers', driverMobileId), {
-      activationCode,
-      isActivated: false,
-    });
-    return;
+    const result = await callBackend<{ activationCode: string }>('adminManage', { action: 'approveDriver', mobile: driverMobileId });
+    return result.activationCode;
   }
 
   const drivers = loadPreviewDrivers();
@@ -343,6 +364,7 @@ export async function regenerateDriverCode(
         : driver
     )
   );
+  return activationCode;
 }
 
 export async function toggleDriverSuspension(
@@ -355,7 +377,10 @@ export async function toggleDriverSuspension(
       : { status: 'approved' };
 
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, 'drivers', driverMobileId), patch);
+    await callBackend('adminManage', {
+      action: nextStatus === 'suspended' ? 'suspendDriver' : 'reactivateDriver',
+      mobile: driverMobileId
+    });
     return;
   }
 
