@@ -335,7 +335,6 @@ export const adminUpdateFare = onCall({ region: REGION }, async (request) => {
   const fare = requireMoney(data.fare, "fare");
   if (!tripId) return fail("invalid-argument", "Trip ID is required.");
   const ref = db.collection("trips").doc(tripId);
-  let reopenedOtp: string | undefined;
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || !["OPEN", "CLAIMED", "ARRIVED", "STARTED"].includes(String(snap.get("status")))) {
@@ -380,6 +379,7 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
   const tripId = clean(data.tripId, 128);
   if (!tripId) return fail("invalid-argument", "Trip ID is required.");
   const ref = db.collection("trips").doc(tripId);
+  let reopenedOtp: string | undefined;
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) fail("not-found", "Trip not found.");
