@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomInt, pbkdf2Sync, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, type Transaction } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 initializeApp();
@@ -31,6 +31,31 @@ const secureHashMatches = (value: string, salt: string, expected: string): boole
   const stored = Buffer.from(expected, "hex");
   return actual.length === stored.length && timingSafeEqual(actual, stored);
 };
+
+
+async function issueUniqueActivationCode(
+  tx: Transaction,
+  driverUid: string,
+  previousReservationId: string
+): Promise<{ code: string; salt: string; hash: string; reservationId: string }> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const code = makeOtp();
+    const reservationId = sha256(code);
+    const reservationRef = db.collection("activationCodeReservations").doc(reservationId);
+    const existing = await tx.get(reservationRef);
+    if (existing.exists) continue;
+    const salt = makeSalt();
+    tx.create(reservationRef, {
+      driverUid,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    if (previousReservationId) {
+      tx.delete(db.collection("activationCodeReservations").doc(previousReservationId));
+    }
+    return { code, salt, hash: hashOtp(code, salt), reservationId };
+  }
+  return fail("resource-exhausted", "Unable to issue a unique activation code. Retry the operation.");
+}
 
 function requireAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }): string {
   if (!request.auth || request.auth.token.role !== "admin") {
@@ -339,7 +364,12 @@ export const deleteDriverAccount = onCall({ region: REGION, maxInstances: 10 }, 
     .where("status", "in", ["CLAIMED", "ARRIVED", "STARTED"])
     .limit(1).get();
   if (!active.empty) return fail("failed-precondition", "Complete or cancel your active trip before deleting your account.");
-  await driverRef.delete();
+  const driverSnap = await driverRef.get();
+  const reservationId = clean(driverSnap.get("activationCodeReservationId"), 64);
+  await db.runTransaction(async (tx) => {
+    if (reservationId) tx.delete(db.collection("activationCodeReservations").doc(reservationId));
+    tx.delete(driverRef);
+  });
   try {
     await auth.deleteUser(driverUid);
   } catch (error) {
@@ -386,12 +416,17 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
       if (action === "suspendDriver") {
         tx.update(ref, { status: "suspended", isOnline: false, suspendedAt: FieldValue.serverTimestamp() });
       } else {
-        activationCode = makeOtp();
-        const activationSalt = makeSalt();
+        const issued = await issueUniqueActivationCode(
+          tx,
+          mobile,
+          clean(snap.get("activationCodeReservationId"), 64)
+        );
+        activationCode = issued.code;
         tx.update(ref, {
           status: "approved", isActivated: false,
-          activationCodeHash: hashOtp(activationCode, activationSalt),
-          activationCodeSalt: activationSalt,
+          activationCodeHash: issued.hash,
+          activationCodeSalt: issued.salt,
+          activationCodeReservationId: issued.reservationId,
           activationCode: FieldValue.delete(),
           approvedAt: FieldValue.serverTimestamp()
         });
