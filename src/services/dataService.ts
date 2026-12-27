@@ -369,32 +369,29 @@ export async function regenerateDriverCode(
 export async function toggleDriverSuspension(
   driverMobileId: string,
   nextStatus: 'approved' | 'suspended'
-): Promise<void> {
+): Promise<string | null> {
   const patch =
     nextStatus === 'suspended'
       ? { status: 'suspended', isOnline: false }
       : { status: 'approved' };
 
   if (isFirebaseConfigured && db) {
-    await callBackend('adminManage', {
+    const result = await callBackend<{ activationCode?: string }>('adminManage', {
       action: nextStatus === 'suspended' ? 'suspendDriver' : 'reactivateDriver',
       mobile: driverMobileId
     });
-    return;
+    return result.activationCode ?? null;
   }
 
   const drivers = loadPreviewDrivers();
   savePreviewDrivers(
     drivers.map((driver) =>
       driver.id === driverMobileId
-        ? {
-            ...driver,
-            status: nextStatus,
-            isOnline: nextStatus === 'suspended' ? false : driver.isOnline,
-          }
+        ? { ...driver, status: nextStatus, isOnline: nextStatus === 'suspended' ? false : driver.isOnline }
         : driver
     )
   );
+  return null;
 }
 
 export function resetPreviewData(): void {
