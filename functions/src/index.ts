@@ -232,6 +232,9 @@ export const claimTrip = onCall({ region: REGION, maxInstances: 50 }, async (req
       return { error: count >= 8 ? "locked" as const : "invalid" as const };
     }
     const trip = tripSnap.data()!;
+    if (String(trip.zone ?? "").toLowerCase() !== String(driver.approxLocation ?? "").toLowerCase()) {
+      fail("permission-denied", "This trip is outside your active service zone.");
+    }
     if (String(trip.vehicle_type ?? "").toLowerCase() !== String(driver.vehicleType ?? "").toLowerCase()) {
       fail("failed-precondition", "This trip requires a different vehicle type.");
     }
