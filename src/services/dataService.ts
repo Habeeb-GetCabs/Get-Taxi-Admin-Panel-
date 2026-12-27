@@ -94,6 +94,7 @@ function mapTripDoc(id: string, data: DocumentData): Trip {
       ? vehicle
       : 'Sedan') as VehicleType,
     fare: Number.isFinite(Number(data.fare)) ? Number(data.fare) : 0,
+    tariffConfig: data.tariff_config && typeof data.tariff_config === 'object' ? data.tariff_config as Record<string, unknown> : undefined,
     status: (
       ['searching', 'accepted', 'arrived', 'started', 'completed', 'cancelled'].includes(status)
         ? status
