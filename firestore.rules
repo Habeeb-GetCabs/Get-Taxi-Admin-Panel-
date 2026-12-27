@@ -33,7 +33,9 @@ service cloud.firestore {
       allow get, list: if isAdmin() || (
         approvedDriver(request.auth.uid)
         && (
-          (resource.data.status == 'OPEN' && driverProfile(request.auth.uid).isOnline == true)
+          (resource.data.status == 'OPEN'
+            && driverProfile(request.auth.uid).isOnline == true
+            && resource.data.zone == driverProfile(request.auth.uid).approxLocation)
           || resource.data.driver_uid == request.auth.uid
         )
       );
