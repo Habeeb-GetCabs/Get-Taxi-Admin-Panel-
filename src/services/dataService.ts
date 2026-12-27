@@ -75,20 +75,21 @@ function mapDriverDoc(id: string, data: DocumentData): Driver {
 }
 
 function mapTripDoc(id: string, data: DocumentData): Trip {
-  const vehicle = String(data.vehicleType ?? 'Sedan');
+  const vehicle = String(data.vehicle_type ?? data.vehicleType ?? 'Sedan');
   const rawStatus = String(data.status ?? 'searching');
   const statusMap: Record<string, TripStatus> = {
     OPEN: 'searching', CLAIMED: 'accepted', ARRIVED: 'arrived', STARTED: 'started',
     COMPLETED: 'completed', CANCELLED: 'cancelled'
   };
   const status = statusMap[rawStatus] ?? rawStatus;
+  const rejectedBy = data.rejected_by ?? data.rejectedBy;
   return {
     id,
     customerName: String(data.customer_name ?? data.customerName ?? ''),
     customerPhone: String(data.customer_phone ?? data.customerPhone ?? ''),
     pickupAddress: String(data.pickup_address ?? data.pickupAddress ?? ''),
     dropAddress: String(data.drop_address ?? data.dropAddress ?? ''),
-    approxLocation: String(data.approxLocation ?? ''),
+    approxLocation: String(data.zone ?? data.approxLocation ?? ''),
     vehicleType: (['Sedan', 'SUV', 'Hatchback', 'Auto'].includes(vehicle)
       ? vehicle
       : 'Sedan') as VehicleType,
@@ -100,9 +101,7 @@ function mapTripDoc(id: string, data: DocumentData): Trip {
     ) as TripStatus,
     assignedDriverMobile: String(data.driver_mobile ?? data.assignedDriverMobile ?? ''),
     assignedDriverName: String(data.driver_name ?? data.assignedDriverName ?? ''),
-    rejectedBy: Array.isArray(data.rejected_by ?? data.rejectedBy)
-      ? (data.rejected_by ?? data.rejectedBy as unknown[] as unknown[] as unknown[] as unknown[]).map((item: unknown) => String(item))
-      : [],
+    rejectedBy: Array.isArray(rejectedBy) ? rejectedBy.map((item: unknown) => String(item)) : [],
     createdAt: toMillis(data.created_at ?? data.createdAt),
   };
 }
