@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowUpRight } from 'lucide-react';
-import { isFirebaseConfigured } from './firebase.js';
+import { auth, isFirebaseConfigured } from './firebase.js';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import type { Driver, PanelTab, ToastMessage, Trip, VehicleType } from './types';
 import {
   approveDriver,
@@ -27,8 +28,6 @@ import { ReassignModal } from './components/ReassignModal';
 import { SetupModal } from './components/SetupModal';
 import { Toast } from './components/Toast';
 
-const AUTH_SESSION_KEY = 'citycab_dispatch_authenticated_v1';
-
 const TAB_TITLES: Record<PanelTab, { title: string; subtitle: string }> = {
   dispatch: {
     title: 'Create Booking & Dispatch',
@@ -45,13 +44,8 @@ const TAB_TITLES: Record<PanelTab, { title: string; subtitle: string }> = {
 };
 
 export default function App() {
-  const [authenticated, setAuthenticated] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem(AUTH_SESSION_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [activeTab, setActiveTab] = useState<PanelTab>('dispatch');
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -78,6 +72,34 @@ export default function App() {
   useEffect(() => {
     const interval = window.setInterval(() => setNowMs(Date.now()), 30000);
     return () => window.clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthReady(true);
+      return;
+    }
+    return onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setAuthenticated(false);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const token = await user.getIdTokenResult(true);
+        if (token.claims.role === 'admin') {
+          setAuthenticated(true);
+        } else {
+          await signOut(auth);
+          setAuthenticated(false);
+        }
+      } catch {
+        await signOut(auth);
+        setAuthenticated(false);
+      } finally {
+        setAuthReady(true);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -120,20 +142,11 @@ export default function App() {
   );
 
   const handleLoginSuccess = () => {
-    try {
-      window.sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
-    } catch {
-      // Ignore storage restrictions
-    }
-    setAuthenticated(true);
+    if (!isFirebaseConfigured) setAuthenticated(true);
   };
 
   const handleSignOut = () => {
-    try {
-      window.sessionStorage.removeItem(AUTH_SESSION_KEY);
-    } catch {
-      // Ignore storage restrictions
-    }
+    if (auth) void signOut(auth);
     setAuthenticated(false);
     setActiveTab('dispatch');
   };
@@ -278,6 +291,10 @@ export default function App() {
     resetPreviewData();
     showToast('Preview data restored to default fleet', 'info');
   };
+
+  if (!authReady) {
+    return <div className="min-h-screen grid place-items-center text-sm text-slate-500">Checking administrator session…</div>;
+  }
 
   if (!authenticated) {
     return (
