@@ -166,7 +166,6 @@ export function subscribeDrivers(
       (snapshot) => {
         const list = snapshot.docs.map((snap) => mapDriverDoc(snap.id, snap.data()));
         list.sort((a, b) => a.name.localeCompare(b.name));
-        list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
         onData(list);
       },
       (err) => {
@@ -192,6 +191,7 @@ export function subscribeTrips(
       q,
       (snapshot) => {
         const list = snapshot.docs.map((snap) => mapTripDoc(snap.id, snap.data()));
+        list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
         onData(list);
       },
       (err) => {
