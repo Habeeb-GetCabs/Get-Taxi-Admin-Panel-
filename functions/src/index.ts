@@ -145,11 +145,15 @@ export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async
       return { error: count >= 8 ? "locked" as const : "invalid" as const };
     }
 
+    const legacyNeedsHash = !storedHash && legacyCode.length === 6 && legacyCode === code;
+    const legacySalt = legacyNeedsHash ? makeSalt() : "";
     tx.update(driverRef, {
       isActivated: true,
-      activationCodeHash: FieldValue.delete(),
-      activationCodeSalt: FieldValue.delete(),
-      activationCode: FieldValue.delete(),
+      ...(legacyNeedsHash ? {
+        activationCodeHash: hashOtp(code, legacySalt),
+        activationCodeSalt: legacySalt,
+        activationCode: FieldValue.delete()
+      } : {}),
       activatedAt: FieldValue.serverTimestamp()
     });
     tx.delete(attemptRef);
@@ -284,8 +288,12 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
     return fail("invalid-argument", "A valid trip ID and next lifecycle status are required.");
   }
   const tripRef = db.collection("trips").doc(tripId);
+  const driverRef = db.collection("drivers").doc(driverUid);
   await db.runTransaction(async (tx) => {
-    const snap = await tx.get(tripRef);
+    const [driverSnap, snap] = await Promise.all([tx.get(driverRef), tx.get(tripRef)]);
+    if (!driverSnap.exists || driverSnap.get("status") !== "approved" || driverSnap.get("isActivated") !== true) {
+      fail("permission-denied", "An approved, activated driver session is required.");
+    }
     if (!snap.exists || snap.get("driver_uid") !== driverUid) fail("permission-denied", "This trip does not belong to this driver.");
     const current = String(snap.get("status"));
     if (transitions[current] !== nextStatus) fail("failed-precondition", "Invalid trip status transition.");
