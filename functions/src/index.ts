@@ -211,6 +211,7 @@ export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (re
     return fail("invalid-argument", "Customer, route and vehicle details are required.");
   }
   const fare = requireMoney(data.fare, "fare");
+  if (fare <= 0) return fail("invalid-argument", "The initial trip fare must be greater than zero.");
   const otp = makeOtp();
   const otpSalt = makeSalt();
   const tripRef = db.collection("trips").doc();
