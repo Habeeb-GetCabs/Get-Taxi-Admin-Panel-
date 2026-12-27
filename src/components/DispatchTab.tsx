@@ -388,7 +388,6 @@ export function DispatchTab({
               checked={matchVehicleOnly}
               onChange={(e) => {
                 setMatchVehicleOnly(e.target.checked);
-                setSelectedDriverMobile('');
               }}
               className="rounded border-slate-300 accent-amber-600"
             />
