@@ -95,7 +95,7 @@ export default function App() {
           setAuthenticated(false);
         }
       } catch {
-        await signOut(auth);
+        await signOut(firebaseAuth);
         setAuthenticated(false);
       } finally {
         setAuthReady(true);
