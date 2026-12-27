@@ -31,11 +31,11 @@ import { Toast } from './components/Toast';
 const TAB_TITLES: Record<PanelTab, { title: string; subtitle: string }> = {
   dispatch: {
     title: 'Create Booking & Dispatch',
-    subtitle: 'Pick a zone to see live online drivers, then broadcast or assign directly.',
+    subtitle: 'Create an open trip for eligible drivers in the selected service zone.',
   },
   trips: {
     title: 'Live Trips & Changeable Price',
-    subtitle: 'Real-time dispatch board with inline fare editing, reassignment, and cancellation.',
+    subtitle: 'Real-time open trips with live fare editing, reopening, and cancellation.',
   },
   drivers: {
     title: 'Driver Approvals & Activation Codes',
@@ -163,11 +163,12 @@ export default function App() {
     assignedDriverName: string;
   }) => {
     try {
-      await createTrip(payload);
-      if (payload.assignedDriverMobile) {
-        showToast(`Trip assigned directly to ${payload.assignedDriverName}`);
+      const created = await createTrip(payload);
+      if (created.tripAccessOtp) {
+        try { await navigator.clipboard.writeText(created.tripAccessOtp); } catch { /* OTP remains visible in toast */ }
+        showToast(`Trip created. Access OTP: ${created.tripAccessOtp} (copied if clipboard permission was available)`);
       } else {
-        showToast(`Trip broadcast to ${payload.approxLocation} zone`);
+        showToast(`Trip opened for eligible drivers in ${payload.approxLocation}`);
       }
       setActiveTab('trips');
     } catch (err) {
@@ -199,12 +200,8 @@ export default function App() {
     zone: string
   ) => {
     try {
-      await reassignTrip(tripId, driverMobile, driverName, zone);
-      if (driverMobile) {
-        showToast(`Trip reassigned to ${driverName}`);
-      } else {
-        showToast(`Trip broadcast again to ${zone}`);
-      }
+      await reassignTrip(tripId, '', '', zone);
+      showToast(`Trip reopened for the first eligible driver in ${zone}`);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Could not reassign trip.',
@@ -228,11 +225,10 @@ export default function App() {
   };
 
   const handleApproveDriver = async (driver: Driver): Promise<string> => {
-    const existingCodes = drivers.map((d) => d.activationCode);
-    const code = generateUniqueActivationCode(existingCodes);
+    const previewCode = generateUniqueActivationCode(drivers.map((d) => d.activationCode));
     try {
-      await approveDriver(driver.id, code);
-      showToast(`${driver.name} approved with code ${code}`);
+      const code = await approveDriver(driver.id, previewCode);
+      showToast(`${driver.name} approved. Activation code: ${code}`);
       return code;
     } catch (err) {
       showToast(
@@ -244,11 +240,10 @@ export default function App() {
   };
 
   const handleRegenerateCode = async (driver: Driver): Promise<string> => {
-    const existingCodes = drivers.map((d) => d.activationCode);
-    const code = generateUniqueActivationCode(existingCodes);
+    const previewCode = generateUniqueActivationCode(drivers.map((d) => d.activationCode));
     try {
-      await regenerateDriverCode(driver.id, code);
-      showToast(`New code ${code} generated for ${driver.name}`);
+      const code = await regenerateDriverCode(driver.id, previewCode);
+      showToast(`New activation code for ${driver.name}: ${code}`);
       return code;
     } catch (err) {
       showToast(
