@@ -426,7 +426,7 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
       });
       tx.update(ref, {
         ...(zone ? { zone } : {}),
-        status: "OPEN", driver_uid: null, driver_mobile: "", driver_name: "",
+        status: "OPEN", driver_uid: null, driver_mobile: "", driver_name: "", rejected_by: [],
         claimed_at: FieldValue.delete(), arrived_at: FieldValue.delete(),
         updated_at: FieldValue.serverTimestamp()
       });
