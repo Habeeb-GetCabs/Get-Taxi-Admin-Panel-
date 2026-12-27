@@ -1,0 +1,6 @@
+{
+  "name": "CityCab Dispatch",
+  "description": "Real-time Taxi Admin Dispatch Web Panel with Firestore sync for zone dispatch, live fare updates, and driver activation codes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
