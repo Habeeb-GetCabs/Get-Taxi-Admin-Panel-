@@ -42,6 +42,7 @@ export interface Trip {
   approxLocation: string;
   vehicleType: VehicleType;
   fare: number;
+  tariffConfig?: Record<string, unknown>;
   status: TripStatus;
   assignedDriverMobile: string;
   assignedDriverName: string;
