@@ -32,7 +32,7 @@ The existing repositories currently use legacy Firestore names (for example `sea
 ## Driver record and authorization
 
 - A driver account is keyed by its verified Firebase Authentication identity; mobile number is a verified profile attribute, not proof of identity by itself.
-- Only trusted admin operations can approve, suspend, issue/revoke activation, or change privileged driver fields.
+- Only trusted admin operations can approve, suspend, issue/revoke activation, or change privileged driver fields. Activation-code hashes and salts live in private `driverSecrets/{mobile}` documents, never in the client-readable driver profile.
 - A driver can read/update only their own permitted profile fields and location/online state.
 - Drivers cannot write trip status, driver assignment, tariff snapshots, OTP hashes, or other drivers' data directly.
 - Admin authorization must use a server-verified custom claim/role. A PIN embedded in a browser bundle is not authentication.
