@@ -257,11 +257,11 @@ export default function App() {
   const handleToggleSuspension = async (driver: Driver) => {
     const nextStatus = driver.status === 'suspended' ? 'approved' : 'suspended';
     try {
-      await toggleDriverSuspension(driver.id, nextStatus);
+      const activationCode = await toggleDriverSuspension(driver.id, nextStatus);
       showToast(
         nextStatus === 'suspended'
           ? `${driver.name} suspended`
-          : `${driver.name} restored to approved`,
+          : `${driver.name} restored. New activation code: ${activationCode ?? 'contact dispatch'}`,
         'info'
       );
     } catch (err) {
