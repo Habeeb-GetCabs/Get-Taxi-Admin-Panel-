@@ -160,6 +160,7 @@ export default function App() {
     approxLocation: string;
     vehicleType: VehicleType;
     fare: number;
+    tariffConfig: Record<string, unknown>;
     assignedDriverMobile: string;
     assignedDriverName: string;
   }) => {
