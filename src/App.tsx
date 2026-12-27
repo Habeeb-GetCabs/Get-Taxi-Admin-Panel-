@@ -200,8 +200,13 @@ export default function App() {
     zone: string
   ) => {
     try {
-      await reassignTrip(tripId, '', '', zone);
-      showToast(`Trip reopened for the first eligible driver in ${zone}`);
+      const tripAccessOtp = await reassignTrip(tripId, '', '', zone);
+      if (tripAccessOtp) {
+        try { await navigator.clipboard.writeText(tripAccessOtp); } catch { /* OTP remains visible in toast */ }
+        showToast(`Trip reopened for ${zone}. New Trip Access OTP: ${tripAccessOtp}`);
+      } else {
+        showToast(`Trip reopened for the first eligible driver in ${zone}`);
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Could not reassign trip.',
