@@ -1,4 +1,4 @@
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, pbkdf2Sync, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
@@ -23,6 +23,14 @@ const sha256 = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
 
 const makeOtp = (): string => String(randomInt(0, 1_000_000)).padStart(6, "0");
+const makeSalt = (): string => randomBytes(16).toString("hex");
+const hashOtp = (value: string, salt: string): string => pbkdf2Sync(value, salt, 120_000, 32, "sha256").toString("hex");
+const secureHashMatches = (value: string, salt: string, expected: string): boolean => {
+  if (!salt || !/^[a-f0-9]{64}$/i.test(expected)) return false;
+  const actual = Buffer.from(hashOtp(value, salt), "hex");
+  const stored = Buffer.from(expected, "hex");
+  return actual.length === stored.length && timingSafeEqual(actual, stored);
+};
 
 function requireAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }): string {
   if (!request.auth || request.auth.token.role !== "admin") {
@@ -121,9 +129,10 @@ export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async
     if (lockedUntil > now) return { error: "locked" as const };
 
     const storedHash = clean(driver.activationCodeHash, 64);
+    const salt = clean(driver.activationCodeSalt, 64);
     const legacyCode = clean(driver.activationCode, 6);
-    const valid = storedHash
-      ? storedHash === sha256(code)
+    const valid = storedHash && salt
+      ? secureHashMatches(code, salt, storedHash)
       : legacyCode.length === 6 && legacyCode === code;
 
     if (!valid) {
@@ -139,6 +148,7 @@ export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async
     tx.update(driverRef, {
       isActivated: true,
       activationCodeHash: FieldValue.delete(),
+      activationCodeSalt: FieldValue.delete(),
       activationCode: FieldValue.delete(),
       activatedAt: FieldValue.serverTimestamp()
     });
@@ -172,6 +182,7 @@ export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (re
   }
   const fare = requireMoney(data.fare, "fare");
   const otp = makeOtp();
+  const otpSalt = makeSalt();
   const tripRef = db.collection("trips").doc();
   const tripSecretRef = db.collection("tripSecrets").doc(tripRef.id);
 
@@ -189,7 +200,8 @@ export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (re
       created_by: adminUid
     });
     tx.create(tripSecretRef, {
-      trip_access_otp_hash: sha256(otp),
+      trip_access_otp_hash: hashOtp(otp, otpSalt),
+      trip_access_otp_salt: otpSalt,
       created_at: FieldValue.serverTimestamp(),
       created_by: adminUid
     });
@@ -225,7 +237,9 @@ export const claimTrip = onCall({ region: REGION, maxInstances: 50 }, async (req
     }
     const attempt = attemptSnap.data();
     if (Number(attempt?.lockedUntil ?? 0) > Date.now()) return { error: "locked" as const };
-    if (!secretSnap.exists || secretSnap.get("trip_access_otp_hash") !== sha256(otp)) {
+    const secretSalt = clean(secretSnap.get("trip_access_otp_salt"), 64);
+    const secretHash = clean(secretSnap.get("trip_access_otp_hash"), 64);
+    if (!secretSnap.exists || !secureHashMatches(otp, secretSalt, secretHash)) {
       const start = Number(attempt?.windowStart ?? Date.now());
       const count = start + 5 * 60_000 < Date.now() ? 1 : Number(attempt?.count ?? 0) + 1;
       tx.set(attemptRef, { count, windowStart: start + 5 * 60_000 < Date.now() ? Date.now() : start, lockedUntil: count >= 8 ? Date.now() + 5 * 60_000 : 0 });
@@ -364,9 +378,11 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
         tx.update(ref, { status: "suspended", isOnline: false, suspendedAt: FieldValue.serverTimestamp() });
       } else {
         activationCode = makeOtp();
+        const activationSalt = makeSalt();
         tx.update(ref, {
           status: "approved", isActivated: false,
-          activationCodeHash: sha256(activationCode),
+          activationCodeHash: hashOtp(activationCode, activationSalt),
+          activationCodeSalt: activationSalt,
           activationCode: FieldValue.delete(),
           approvedAt: FieldValue.serverTimestamp()
         });
@@ -392,8 +408,10 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
       if (!["CLAIMED", "ARRIVED"].includes(status)) fail("failed-precondition", "Only a claimed or arrived trip can be reopened.");
       const zone = clean(data.zone, 80);
       reopenedOtp = makeOtp();
+      const reopenedSalt = makeSalt();
       tx.set(db.collection("tripSecrets").doc(tripId), {
-        trip_access_otp_hash: sha256(reopenedOtp),
+        trip_access_otp_hash: hashOtp(reopenedOtp, reopenedSalt),
+        trip_access_otp_salt: reopenedSalt,
         created_at: FieldValue.serverTimestamp(),
         created_by: adminUid
       });
