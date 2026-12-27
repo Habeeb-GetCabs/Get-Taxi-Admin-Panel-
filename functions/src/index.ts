@@ -282,6 +282,48 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
   return { success: true, status: nextStatus };
 });
 
+
+/** Driver rejection is recorded by trusted code; drivers cannot mutate trip documents directly. */
+export const rejectTrip = onCall({ region: REGION, maxInstances: 50 }, async (request) => {
+  const driverUid = requireDriver(request);
+  const data = requireObject(request.data, "Trip rejection");
+  const tripId = clean(data.tripId, 128);
+  if (!tripId) return fail("invalid-argument", "Trip ID is required.");
+  const driverRef = db.collection("drivers").doc(driverUid);
+  const tripRef = db.collection("trips").doc(tripId);
+  await db.runTransaction(async (tx) => {
+    const [driverSnap, tripSnap] = await Promise.all([tx.get(driverRef), tx.get(tripRef)]);
+    if (!driverSnap.exists || driverSnap.get("status") !== "approved" || driverSnap.get("isActivated") !== true) {
+      fail("permission-denied", "An approved, activated driver session is required.");
+    }
+    if (!tripSnap.exists || tripSnap.get("status") !== "OPEN") {
+      fail("failed-precondition", "This trip is no longer open.");
+    }
+    tx.update(tripRef, { rejected_by: FieldValue.arrayUnion(driverUid), updated_at: FieldValue.serverTimestamp() });
+  });
+  return { success: true };
+});
+
+/** Account deletion removes the driver's profile and Firebase Auth identity. */
+export const deleteDriverAccount = onCall({ region: REGION, maxInstances: 10 }, async (request) => {
+  const driverUid = requireDriver(request);
+  const driverRef = db.collection("drivers").doc(driverUid);
+  const active = await db.collection("trips")
+    .where("driver_uid", "==", driverUid)
+    .where("status", "in", ["CLAIMED", "ARRIVED", "STARTED"])
+    .limit(1).get();
+  if (!active.empty) return fail("failed-precondition", "Complete or cancel your active trip before deleting your account.");
+  await driverRef.delete();
+  try {
+    await auth.deleteUser(driverUid);
+  } catch (error) {
+    // If the Auth record was already removed, profile deletion is still complete.
+    const code = (error as { code?: string }).code;
+    if (code !== "auth/user-not-found") throw error;
+  }
+  return { success: true };
+});
+
 /** Admin can adjust the live fare without mutating the per-trip tariff snapshot. */
 export const adminUpdateFare = onCall({ region: REGION }, async (request) => {
   const adminUid = requireAdmin(request);
