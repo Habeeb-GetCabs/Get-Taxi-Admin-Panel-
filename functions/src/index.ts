@@ -364,6 +364,7 @@ export const rejectTrip = onCall({ region: REGION, maxInstances: 50 }, async (re
     }
     tx.update(tripRef, { rejected_by: FieldValue.arrayUnion(driverUid), updated_at: FieldValue.serverTimestamp() });
   });
+  await audit(driverUid, "TRIP_REJECTED", tripId, driverUid);
   return { success: true };
 });
 
