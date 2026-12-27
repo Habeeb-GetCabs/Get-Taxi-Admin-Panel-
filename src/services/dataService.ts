@@ -283,7 +283,7 @@ export async function reassignTrip(
   driverMobile: string,
   driverName: string,
   zone?: string
-): Promise<void> {
+): Promise<string | null> {
   const patch: Record<string, unknown> = {
     status: 'searching' as TripStatus,
     assignedDriverMobile: driverMobile,
@@ -294,8 +294,8 @@ export async function reassignTrip(
   }
 
   if (isFirebaseConfigured && db) {
-    await callBackend('adminManage', { action: 'reopenTrip', tripId, zone: zone?.trim() ?? '' });
-    return;
+    const result = await callBackend<{ tripAccessOtp?: string }>('adminManage', { action: 'reopenTrip', tripId, zone: zone?.trim() ?? '' });
+    return result.tripAccessOtp ?? null;
   }
 
   const trips = loadPreviewTrips();
@@ -312,6 +312,7 @@ export async function reassignTrip(
         : trip
     )
   );
+  return null;
 }
 
 export async function cancelTrip(tripId: string): Promise<void> {
