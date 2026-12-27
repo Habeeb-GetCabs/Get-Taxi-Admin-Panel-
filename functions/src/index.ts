@@ -357,6 +357,11 @@ export const rejectTrip = onCall({ region: REGION, maxInstances: 50 }, async (re
     if (!tripSnap.exists || tripSnap.get("status") !== "OPEN") {
       fail("failed-precondition", "This trip is no longer open.");
     }
+    const trip = tripSnap.data()!;
+    if (String(trip.zone ?? "").toLowerCase() !== String(driverSnap.get("approxLocation") ?? "").toLowerCase() ||
+        String(trip.vehicle_type ?? "").toLowerCase() !== String(driverSnap.get("vehicleType") ?? "").toLowerCase()) {
+      fail("permission-denied", "This trip is outside your eligible zone or vehicle type.");
+    }
     tx.update(tripRef, { rejected_by: FieldValue.arrayUnion(driverUid), updated_at: FieldValue.serverTimestamp() });
   });
   return { success: true };
