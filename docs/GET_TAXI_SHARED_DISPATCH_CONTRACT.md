@@ -6,7 +6,7 @@ This document is the integration contract for the Admin Dispatch Panel and Nativ
 
 1. The dispatcher creates a trip without selecting a driver or device.
 2. A new trip is globally open to eligible, approved, online drivers. Zone and vehicle filters may be used to notify/recommend drivers, but must not silently convert a trip into a driver-specific assignment.
-3. The backend generates exactly one high-entropy Trip Access OTP per trip. The dispatcher shares it with the customer/driver according to the approved operating flow. Store only a server-side hash; never expose the hash in client reads or logs.
+3. The backend generates exactly one six-digit Trip Access OTP per trip. The dispatcher shares it with the driver. Store only a server-side hash in the private `tripSecrets/{tripId}` collection; never expose the hash in client reads or logs.
 4. A driver claims an open trip by submitting the OTP to a trusted backend operation. The backend validates driver eligibility and OTP, then atomically changes OPEN to CLAIMED. First valid claim wins. Clients must not claim by directly updating a Firestore document.
 5. Lifecycle is OPEN -> CLAIMED -> ARRIVED -> STARTED -> COMPLETED. Cancellation is a separately authorized transition. Reassignment must be an explicit backend operation and must preserve an audit trail.
 6. Every trip carries its own tariff_config snapshot. Never calculate a trip from a global/default tariff. The meter UI must not expose tariff calculation internals.
@@ -23,7 +23,7 @@ This document is the integration contract for the Admin Dispatch Panel and Nativ
 - tariff_config: immutable JSON snapshot selected for this trip
 - fare_quote (optional quote only; not a substitute for meter settlement)
 - driver_uid, driver_mobile, driver_name (null until claimed)
-- trip_access_otp_hash: server-only field; clients cannot read it
+- Trip Access OTP hash: stored only in the private `tripSecrets/{tripId}` collection; clients cannot read it
 - created_at, updated_at, claimed_at, arrived_at, started_at, completed_at
 - claimed_by_uid and audit metadata maintained by trusted backend
 
