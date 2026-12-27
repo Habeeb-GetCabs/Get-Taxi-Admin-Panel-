@@ -284,7 +284,7 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
   const transitions: Record<string, TripStatus> = {
     CLAIMED: "ARRIVED", ARRIVED: "STARTED", STARTED: "COMPLETED"
   };
-  if (!tripId || !Object.hasOwn(transitions, nextStatus)) {
+  if (!tripId || !Object.values(transitions).includes(nextStatus)) {
     return fail("invalid-argument", "A valid trip ID and next lifecycle status are required.");
   }
   const tripRef = db.collection("trips").doc(tripId);
