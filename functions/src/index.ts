@@ -182,7 +182,7 @@ export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (re
       pickup_address: pickupAddress, drop_address: dropAddress,
       zone, vehicle_type: vehicleType, fare,
       tariff_config: tariffConfig,
-      driver_uid: null, driver_mobile: null, driver_name: null,
+      driver_uid: null, driver_mobile: "", driver_name: "",
       rejected_by: [],
       created_at: FieldValue.serverTimestamp(),
       updated_at: FieldValue.serverTimestamp(),
@@ -388,7 +388,7 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
       const zone = clean(data.zone, 80);
       tx.update(ref, {
         ...(zone ? { zone } : {}),
-        status: "OPEN", driver_uid: null, driver_mobile: null, driver_name: null,
+        status: "OPEN", driver_uid: null, driver_mobile: "", driver_name: "",
         claimed_at: FieldValue.delete(), arrived_at: FieldValue.delete(),
         updated_at: FieldValue.serverTimestamp()
       });
