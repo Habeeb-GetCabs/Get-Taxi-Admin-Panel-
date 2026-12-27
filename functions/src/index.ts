@@ -138,11 +138,12 @@ export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async
   }
 
   const driverRef = db.collection("drivers").doc(mobile);
+  const driverSecretRef = db.collection("driverSecrets").doc(mobile);
   const attemptRef = db.collection("activationAttempts").doc(mobile);
   const now = Date.now();
 
   const activation = await db.runTransaction(async (tx) => {
-    const [driverSnap, attemptSnap] = await Promise.all([tx.get(driverRef), tx.get(attemptRef)]);
+    const [driverSnap, attemptSnap, secretSnap] = await Promise.all([tx.get(driverRef), tx.get(attemptRef), tx.get(driverSecretRef)]);
     if (!driverSnap.exists) return { error: "not-found" as const };
     const driver = driverSnap.data()!;
     if (driver.status === "pending") return { error: "pending" as const };
@@ -153,8 +154,9 @@ export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async
     const lockedUntil = Number(attempt?.lockedUntil ?? 0);
     if (lockedUntil > now) return { error: "locked" as const };
 
-    const storedHash = clean(driver.activationCodeHash, 64);
-    const salt = clean(driver.activationCodeSalt, 64);
+    const secret = secretSnap.data() ?? {};
+    const storedHash = clean(secret.activationCodeHash, 64);
+    const salt = clean(secret.activationCodeSalt, 64);
     const legacyCode = clean(driver.activationCode, 6);
     const valid = storedHash && salt
       ? secureHashMatches(code, salt, storedHash)
@@ -172,13 +174,17 @@ export const activateDriver = onCall({ region: REGION, maxInstances: 20 }, async
 
     const legacyNeedsHash = !storedHash && legacyCode.length === 6 && legacyCode === code;
     const legacySalt = legacyNeedsHash ? makeSalt() : "";
-    tx.update(driverRef, {
-      isActivated: true,
-      ...(legacyNeedsHash ? {
+    if (legacyNeedsHash) {
+      tx.set(driverSecretRef, {
         activationCodeHash: hashOtp(code, legacySalt),
         activationCodeSalt: legacySalt,
-        activationCode: FieldValue.delete()
-      } : {}),
+        activationCodeReservationId: "",
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    }
+    tx.update(driverRef, {
+      isActivated: true,
+      ...(legacyNeedsHash ? { activationCode: FieldValue.delete() } : {}),
       activatedAt: FieldValue.serverTimestamp()
     });
     tx.delete(attemptRef);
@@ -366,8 +372,8 @@ export const deleteDriverAccount = onCall({ region: REGION, maxInstances: 10 }, 
     .limit(1).get();
   if (!active.empty) return fail("failed-precondition", "Complete or cancel your active trip before deleting your account.");
 
-  const driverSnap = await driverRef.get();
-  const reservationId = clean(driverSnap.get("activationCodeReservationId"), 64);
+  const [driverSnap, secretSnap] = await Promise.all([driverRef.get(), db.collection("driverSecrets").doc(driverUid).get()]);
+  const reservationId = clean(secretSnap.get("activationCodeReservationId"), 64);
   const [ownedTrips, rejectedTrips, auditDriverEvents, auditActorEvents] = await Promise.all([
     db.collection("trips").where("driver_uid", "==", driverUid).get(),
     db.collection("trips").where("rejected_by", "array-contains", driverUid).get(),
@@ -403,6 +409,7 @@ export const deleteDriverAccount = onCall({ region: REGION, maxInstances: 10 }, 
   await db.runTransaction(async (tx) => {
     if (reservationId) tx.delete(db.collection("activationCodeReservations").doc(reservationId));
     tx.delete(db.collection("activationAttempts").doc(driverUid));
+    tx.delete(db.collection("driverSecrets").doc(driverUid));
     tx.delete(driverRef);
   });
 
@@ -444,9 +451,10 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
     const mobile = clean(data.mobile, 10).replace(/\D/g, "");
     if (!/^\d{10}$/.test(mobile)) return fail("invalid-argument", "A valid driver mobile is required.");
     const ref = db.collection("drivers").doc(mobile);
+    const secretRef = db.collection("driverSecrets").doc(mobile);
     let activationCode: string | undefined;
     await db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
+      const [snap, secretSnap] = await Promise.all([tx.get(ref), tx.get(secretRef)]);
       if (!snap.exists) fail("not-found", "Driver profile not found.");
       if (action === "suspendDriver") {
         tx.update(ref, { status: "suspended", isOnline: false, suspendedAt: FieldValue.serverTimestamp() });
@@ -454,14 +462,17 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
         const issued = await issueUniqueActivationCode(
           tx,
           mobile,
-          clean(snap.get("activationCodeReservationId"), 64)
+          clean(secretSnap.get("activationCodeReservationId"), 64)
         );
         activationCode = issued.code;
-        tx.update(ref, {
-          status: "approved", isActivated: false,
+        tx.set(secretRef, {
           activationCodeHash: issued.hash,
           activationCodeSalt: issued.salt,
           activationCodeReservationId: issued.reservationId,
+          updatedAt: FieldValue.serverTimestamp()
+        });
+        tx.update(ref, {
+          status: "approved", isActivated: false,
           activationCode: FieldValue.delete(),
           approvedAt: FieldValue.serverTimestamp()
         });
