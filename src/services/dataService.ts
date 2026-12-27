@@ -294,7 +294,7 @@ export async function reassignTrip(
   }
 
   if (isFirebaseConfigured && db) {
-    await callBackend('adminManage', { action: 'reopenTrip', tripId });
+    await callBackend('adminManage', { action: 'reopenTrip', tripId, zone: zone?.trim() ?? '' });
     return;
   }
 
