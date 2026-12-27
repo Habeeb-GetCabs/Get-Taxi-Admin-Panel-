@@ -65,7 +65,7 @@ firebase deploy --only functions,firestore:rules,firestore:indexes`}</pre>
           <section className="pt-4 border-t border-slate-200">
             <h3 className="font-semibold text-slate-900 mb-1.5">4. Shared Firestore contract</h3>
             <div className="space-y-2 text-xs text-slate-600">
-              <p><span className="font-mono text-slate-900">drivers/&#123;10-digit-mobile&#125;</span> stores driver profile, approval, activation, online state and location. Activation codes are salted-hashed and never readable by clients.</p>
+              <p><span className="font-mono text-slate-900">drivers/&#123;10-digit-mobile&#125;</span> stores driver profile, approval, activation state, online state and location. The private <span className="font-mono text-slate-900">driverSecrets/&#123;mobile&#125;</span> collection stores only salted activation-code hashes; clients cannot read it.</p>
               <p><span className="font-mono text-slate-900">trips/&#123;auto-id&#125;</span> stores an OPEN trip, customer/route details, service zone, vehicle type, fare and required per-trip <span className="font-mono">tariff_config</span> snapshot. Statuses: OPEN, CLAIMED, ARRIVED, STARTED, COMPLETED, CANCELLED.</p>
               <p><span className="font-mono text-slate-900">tripSecrets/&#123;trip-id&#125;</span> is private and holds the salted hash for the one-time Trip Access OTP. The raw OTP is shown once to dispatch and consumed on a successful claim.</p>
               <p>Only trusted callable Functions can create trips, claim them, change lifecycle state, edit fare, approve/suspend drivers, cancel or reopen trips.</p>
