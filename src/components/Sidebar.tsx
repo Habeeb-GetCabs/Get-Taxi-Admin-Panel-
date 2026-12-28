@@ -68,7 +68,7 @@ export function Sidebar({
       {/* Mobile compact top bar */}
       <header className="lg:hidden sticky top-0 z-30 bg-white border-b border-slate-200 px-4 h-14 flex items-center justify-between gap-4">
         <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          CityCab Dispatch
+          Get Taxi Dispatch
         </span>
         <div className="flex items-center gap-2 shrink-0">
           <button
@@ -145,7 +145,7 @@ export function Sidebar({
       <aside className="hidden lg:flex lg:flex-col lg:w-[252px] lg:shrink-0 bg-white border-r border-slate-200 min-h-screen sticky top-0 h-screen">
         <div className="h-16 px-6 flex items-center border-b border-slate-200">
           <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            CityCab Dispatch
+            Get Taxi Dispatch
           </span>
         </div>
 

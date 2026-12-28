@@ -25,6 +25,12 @@ interface TripsTabProps {
   onUpdateFare: (tripId: string, newFare: number) => Promise<void>;
   onOpenReassign: (trip: Trip) => void;
   onCancelTrip: (tripId: string) => Promise<void>;
+  onUpdateSettlement: (tripId: string, settlement: {
+    vendorCommissionAmount: number;
+    driverBalanceAmount: number;
+    vendorCommissionPaid: boolean;
+    driverBalancePaid: boolean;
+  }) => Promise<void>;
   onGoToDispatch: () => void;
 }
 
@@ -46,6 +52,7 @@ export function TripsTab({
   onUpdateFare,
   onOpenReassign,
   onCancelTrip,
+  onUpdateSettlement,
   onGoToDispatch,
 }: TripsTabProps) {
   const [filter, setFilter] = useState<StatusFilter>('all');
@@ -56,6 +63,12 @@ export function TripsTab({
   const [savingFare, setSavingFare] = useState(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [settlementTripId, setSettlementTripId] = useState<string | null>(null);
+  const [settlementDrafts, setSettlementDrafts] = useState<Record<string, {
+    vendorCommissionAmount: string; driverBalanceAmount: string;
+    vendorCommissionPaid: boolean; driverBalancePaid: boolean;
+  }>>({});
+  const [savingSettlementId, setSavingSettlementId] = useState<string | null>(null);
 
   const filteredTrips = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -261,6 +274,7 @@ export function TripsTab({
                 const cancellable = canCancelTrip(trip.status);
 
                 return (
+                  <>
                   <tr
                     key={trip.id}
                     className="hover:bg-slate-50/80 transition-colors align-top"
@@ -435,13 +449,103 @@ export function TripsTab({
                               Cancel
                             </button>
                           )}
-                          {!reassignable && !cancellable && (
+                          {trip.status === 'completed' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettlementTripId(settlementTripId === trip.id ? null : trip.id);
+                                setSettlementDrafts((current) => ({
+                                  ...current,
+                                  [trip.id]: current[trip.id] ?? {
+                                    vendorCommissionAmount: String(trip.vendorCommissionAmount ?? 0),
+                                    driverBalanceAmount: String(trip.driverBalanceAmount ?? 0),
+                                    vendorCommissionPaid: trip.vendorCommissionPaid === true,
+                                    driverBalancePaid: trip.driverBalancePaid === true,
+                                  },
+                                }));
+                              }}
+                              className="px-2.5 py-1.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold whitespace-nowrap"
+                            >
+                              {settlementTripId === trip.id ? 'Close' : 'Settlement'}
+                            </button>
+                          )}
+                          {!reassignable && !cancellable && trip.status !== 'completed' && (
                             <span className="text-xs text-slate-400">—</span>
                           )}
                         </div>
                       )}
                     </td>
                   </tr>
+                  {trip.status === 'completed' && settlementTripId === trip.id && (
+                    <tr className="bg-slate-50">
+                      <td colSpan={7} className="px-5 py-4">
+                        {(() => {
+                          const draft = settlementDrafts[trip.id] ?? {
+                            vendorCommissionAmount: String(trip.vendorCommissionAmount ?? 0),
+                            driverBalanceAmount: String(trip.driverBalanceAmount ?? 0),
+                            vendorCommissionPaid: trip.vendorCommissionPaid === true,
+                            driverBalancePaid: trip.driverBalancePaid === true,
+                          };
+                          const patch = (key: keyof typeof draft, value: string | boolean) =>
+                            setSettlementDrafts((current) => ({ ...current, [trip.id]: { ...draft, [key]: value } }));
+                          return (
+                            <div className="max-w-3xl space-y-3">
+                              <div className="flex items-center justify-between gap-3">
+                                <div>
+                                  <p className="text-sm font-semibold text-slate-900">Trip settlement</p>
+                                  <p className="text-xs text-slate-500">Record the amounts and confirm each payout separately.</p>
+                                </div>
+                                <span className="text-xs font-semibold text-slate-700">{trip.settlementStatus ?? 'PENDING'}</span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label className="text-xs text-slate-600">
+                                  Vendor commission (₹)
+                                  <input type="number" min="0" step="0.01" value={draft.vendorCommissionAmount}
+                                    onChange={(e) => patch('vendorCommissionAmount', e.target.value)}
+                                    className="mt-1 w-full h-9 rounded-md border border-slate-300 px-3 text-sm text-slate-900" />
+                                  <span className="mt-2 flex items-center gap-2">
+                                    <input type="checkbox" checked={draft.vendorCommissionPaid}
+                                      onChange={(e) => patch('vendorCommissionPaid', e.target.checked)} />
+                                    Confirmed paid
+                                  </span>
+                                </label>
+                                <label className="text-xs text-slate-600">
+                                  Driver balance (₹)
+                                  <input type="number" min="0" step="0.01" value={draft.driverBalanceAmount}
+                                    onChange={(e) => patch('driverBalanceAmount', e.target.value)}
+                                    className="mt-1 w-full h-9 rounded-md border border-slate-300 px-3 text-sm text-slate-900" />
+                                  <span className="mt-2 flex items-center gap-2">
+                                    <input type="checkbox" checked={draft.driverBalancePaid}
+                                      onChange={(e) => patch('driverBalancePaid', e.target.checked)} />
+                                    Confirmed paid
+                                  </span>
+                                </label>
+                              </div>
+                              <button type="button" disabled={savingSettlementId === trip.id}
+                                onClick={async () => {
+                                  const vendorCommissionAmount = Number(draft.vendorCommissionAmount);
+                                  const driverBalanceAmount = Number(draft.driverBalanceAmount);
+                                  if (!Number.isFinite(vendorCommissionAmount) || vendorCommissionAmount < 0 ||
+                                      !Number.isFinite(driverBalanceAmount) || driverBalanceAmount < 0) return;
+                                  setSavingSettlementId(trip.id);
+                                  try {
+                                    await onUpdateSettlement(trip.id, {
+                                      vendorCommissionAmount, driverBalanceAmount,
+                                      vendorCommissionPaid: draft.vendorCommissionPaid,
+                                      driverBalancePaid: draft.driverBalancePaid,
+                                    });
+                                  } finally { setSavingSettlementId(null); }
+                                }}
+                                className="px-4 py-2 rounded-md bg-slate-900 text-white text-xs font-semibold disabled:opacity-50">
+                                {savingSettlementId === trip.id ? 'Saving…' : 'Save settlement'}
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                    </tr>
+                  )}
+                  </>
                 );
               })
             )}

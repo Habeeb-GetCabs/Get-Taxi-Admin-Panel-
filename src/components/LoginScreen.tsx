@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
-import { ADMIN_PIN } from '../firebase.js';
+import { ArrowRight, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { getIdTokenResult, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { auth, isFirebaseConfigured } from '../firebase.js';
 
 interface LoginScreenProps {
   onAuthenticated: () => void;
@@ -8,22 +9,29 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ onAuthenticated, isLiveFirestore }: LoginScreenProps) {
-  const [pin, setPin] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const cleaned = pin.trim();
-    if (!cleaned) {
-      setError('Enter the admin PIN to continue.');
-      return;
-    }
-    if (cleaned !== ADMIN_PIN) {
-      setError('Incorrect PIN. Check ADMIN_PIN in src/firebase.js (default: 1234).');
-      return;
-    }
+    if (!auth || !isFirebaseConfigured) return;
+    setLoading(true);
     setError('');
-    onAuthenticated();
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+      const token = await getIdTokenResult(credential.user, true);
+      if (token.claims.role !== 'admin') {
+        await signOut(auth);
+        throw new Error('This Firebase account is not authorized as a Get Taxi administrator.');
+      }
+      onAuthenticated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -34,74 +42,50 @@ export function LoginScreen({ onAuthenticated, isLiveFirestore }: LoginScreenPro
             <ShieldCheck className="w-5 h-5 text-amber-400" aria-hidden="true" />
           </div>
           <div className="text-left">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 leading-tight">
-              CityCab Dispatch
-            </h1>
-            <p className="text-xs text-slate-500">
-              Admin Operations Desk · {isLiveFirestore ? 'Cloud Firestore' : 'Local Preview'}
-            </p>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 leading-tight">Get Taxi Dispatch</h1>
+            <p className="text-xs text-slate-500">Administrator Operations Desk · {isLiveFirestore ? 'Secure Firebase' : 'Local Preview'}</p>
           </div>
         </div>
-
         <main className="bg-white border border-slate-200 rounded-xl p-8">
           <div className="mb-6">
             <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-              Sign in with Admin PIN
+              {isLiveFirestore ? 'Administrator sign in' : 'Preview workspace'}
             </h2>
             <p className="text-sm text-slate-600 mt-1">
-              Manage live zone bookings, trip fares, and driver activation codes.
+              {isLiveFirestore
+                ? 'Sign in with the Firebase account provisioned for Get Taxi administrators.'
+                : 'Preview data is stored only in this browser and is not connected to Firebase.'}
             </p>
           </div>
-
-          <form onSubmit={handleSubmit} noValidate className="space-y-5">
-            <div>
-              <label
-                htmlFor="admin-pin-input"
-                className="block text-sm font-medium text-slate-700 mb-2"
-              >
-                Admin PIN
-              </label>
-              <div className="relative">
-                <KeyRound
-                  className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  id="admin-pin-input"
-                  type="password"
-                  inputMode="numeric"
-                  autoComplete="current-password"
-                  autoFocus
-                  placeholder="Enter PIN (default 1234)"
-                  value={pin}
-                  onChange={(e) => {
-                    setPin(e.target.value);
-                    if (error) setError('');
-                  }}
-                  aria-invalid={Boolean(error)}
-                  aria-describedby={error ? 'admin-pin-error' : 'admin-pin-hint'}
-                  className="w-full h-11 pl-10 pr-4 bg-white border border-slate-300 rounded-lg text-base font-mono tabular-nums tracking-[0.2em] text-slate-900 placeholder:tracking-normal placeholder:font-sans placeholder:text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500 transition-shadow"
-                />
+          {isLiveFirestore ? (
+            <form onSubmit={handleSubmit} noValidate className="space-y-5">
+              <div>
+                <label htmlFor="admin-email" className="block text-sm font-medium text-slate-700 mb-2">Admin email</label>
+                <input id="admin-email" type="email" autoComplete="username" required value={email}
+                  onChange={e => setEmail(e.target.value)} placeholder="admin@example.com"
+                  className="w-full h-11 px-3 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
               </div>
-              {error ? (
-                <p id="admin-pin-error" role="alert" className="text-xs font-medium text-red-700 mt-2">
-                  {error}
-                </p>
-              ) : (
-                <p id="admin-pin-hint" className="text-xs text-slate-500 mt-2">
-                  Default PIN is <span className="font-mono font-medium text-slate-700">1234</span>. Update it anytime in <span className="font-mono">src/firebase.js</span>.
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              className="w-full h-11 px-4 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-amber-500 whitespace-nowrap"
-            >
-              Unlock Dispatch Desk
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              <div>
+                <label htmlFor="admin-password" className="block text-sm font-medium text-slate-700 mb-2">Password</label>
+                <div className="relative">
+                  <LockKeyhole className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  <input id="admin-password" type="password" autoComplete="current-password" required value={password}
+                    onChange={e => setPassword(e.target.value)} placeholder="Firebase account password"
+                    className="w-full h-11 pl-10 pr-3 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+                </div>
+              </div>
+              {error && <p role="alert" className="text-xs font-medium text-red-700">{error}</p>}
+              <button type="submit" disabled={loading}
+                className="w-full h-11 px-4 rounded-lg bg-[#0f172a] hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2">
+                {loading ? 'Signing in…' : 'Sign in securely'} <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </form>
+          ) : (
+            <button type="button" onClick={onAuthenticated}
+              className="w-full h-11 px-4 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white text-sm font-semibold">
+              Open local preview
             </button>
-          </form>
+          )}
         </main>
       </div>
     </div>

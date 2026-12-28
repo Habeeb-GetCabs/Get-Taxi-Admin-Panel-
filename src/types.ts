@@ -42,6 +42,12 @@ export interface Trip {
   approxLocation: string;
   vehicleType: VehicleType;
   fare: number;
+  tariffConfig?: Record<string, unknown>;
+  vendorCommissionAmount?: number;
+  driverBalanceAmount?: number;
+  vendorCommissionPaid?: boolean;
+  driverBalancePaid?: boolean;
+  settlementStatus?: 'PENDING' | 'PARTIAL' | 'SETTLED';
   status: TripStatus;
   assignedDriverMobile: string;
   assignedDriverName: string;

@@ -3,7 +3,6 @@ import {
   ExternalLink,
   MapPin,
   Radio,
-  UserCheck,
 } from 'lucide-react';
 import { VEHICLE_TYPES, ZONES } from '../firebase.js';
 import type { BookingInput, Driver, VehicleType } from '../types';
@@ -25,6 +24,7 @@ interface DispatchTabProps {
     approxLocation: string;
     vehicleType: VehicleType;
     fare: number;
+    tariffConfig: Record<string, unknown>;
     assignedDriverMobile: string;
     assignedDriverName: string;
   }) => Promise<void>;
@@ -50,9 +50,10 @@ export function DispatchTab({
 }: DispatchTabProps) {
   const [form, setForm] = useState<BookingInput>(INITIAL_FORM);
   const [errors, setErrors] = useState<Partial<Record<keyof BookingInput, string>>>({});
-  const [selectedDriverMobile, setSelectedDriverMobile] = useState('');
   const [matchVehicleOnly, setMatchVehicleOnly] = useState(false);
-  const [submittingMode, setSubmittingMode] = useState<'broadcast' | 'direct' | null>(null);
+  const [submittingMode, setSubmittingMode] = useState(false);
+  const [tariffConfigJson, setTariffConfigJson] = useState('');
+  const [tariffConfigError, setTariffConfigError] = useState('');
 
   const onlineDriversInZone = useMemo(
     () =>
@@ -69,10 +70,6 @@ export function DispatchTab({
     [drivers, form.approxLocation]
   );
 
-  const selectedDriver = onlineDriversInZone.find(
-    (d) => d.mobile === selectedDriverMobile
-  );
-
   const updateField = <K extends keyof BookingInput>(key: K, value: BookingInput[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     if (errors[key]) {
@@ -82,23 +79,29 @@ export function DispatchTab({
         return next;
       });
     }
-    if (key === 'approxLocation') {
-      setSelectedDriverMobile('');
-    }
   };
 
-  const handleDispatch = async (mode: 'broadcast' | 'direct') => {
+  const handleDispatch = async () => {
     const result = validateBookingInput(form);
     if (!result.valid) {
       setErrors(result.errors);
       return;
     }
 
-    if (mode === 'direct' && !selectedDriver) {
+    let tariffConfig: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(tariffConfigJson);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length === 0) {
+        throw new Error('Enter a non-empty tariff configuration object.');
+      }
+      tariffConfig = parsed as Record<string, unknown>;
+      setTariffConfigError('');
+    } catch (err) {
+      setTariffConfigError(err instanceof Error ? err.message : 'Enter valid tariff JSON.');
       return;
     }
 
-    setSubmittingMode(mode);
+    setSubmittingMode(true);
     try {
       await onCreateTrip({
         customerName: form.customerName.trim(),
@@ -108,8 +111,9 @@ export function DispatchTab({
         approxLocation: form.approxLocation,
         vehicleType: form.vehicleType,
         fare: result.parsedFare,
-        assignedDriverMobile: mode === 'direct' && selectedDriver ? selectedDriver.mobile : '',
-        assignedDriverName: mode === 'direct' && selectedDriver ? selectedDriver.name : '',
+        tariffConfig,
+        assignedDriverMobile: '',
+        assignedDriverName: '',
       });
       setForm((prev) => ({
         ...INITIAL_FORM,
@@ -117,9 +121,10 @@ export function DispatchTab({
         vehicleType: prev.vehicleType,
       }));
       setErrors({});
-      setSelectedDriverMobile('');
+      setTariffConfigJson('');
+      setTariffConfigError('');
     } finally {
-      setSubmittingMode(null);
+      setSubmittingMode(false);
     }
   };
 
@@ -135,14 +140,14 @@ export function DispatchTab({
             New Trip Booking
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Broadcast to all online drivers in a zone or assign directly to one driver.
+            Create an open trip for the selected service zone. Driver assignment happens only when an eligible driver claims it.
           </p>
         </div>
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            handleDispatch('broadcast');
+            handleDispatch();
           }}
           noValidate
           className="space-y-5"
@@ -324,35 +329,40 @@ export function DispatchTab({
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <label htmlFor="trip-tariff-config" className="block text-sm font-medium text-slate-700">
+              Per-trip Tariff Configuration (JSON)
+            </label>
+            <textarea
+              id="trip-tariff-config"
+              value={tariffConfigJson}
+              onChange={(e) => { setTariffConfigJson(e.target.value); setTariffConfigError(''); }}
+              rows={5}
+              placeholder={'{\n  "mode": "distance",\n  "baseFare": 100,\n  "perKm": 20,\n  "waitingPerMinute": 1,\n  "currency": "INR"\n}'}
+              aria-invalid={Boolean(tariffConfigError)}
+              className={`w-full px-3 py-2 border rounded-lg text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500 ${tariffConfigError ? 'border-red-500' : 'border-slate-300'}`}
+            />
+            <p className="text-xs text-slate-500">Required for every booking. This exact configuration is saved with the trip; no default tariff is applied.</p>
+            {tariffConfigError && <p role="alert" className="text-xs text-red-700">{tariffConfigError}</p>}
+          </div>
+
           <div className="pt-5 border-t border-slate-200 flex flex-col sm:flex-row gap-3">
             <button
               type="submit"
-              disabled={submittingMode !== null}
+              disabled={submittingMode}
               className="flex-1 h-11 px-4 rounded-lg bg-[#0f172a] hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-amber-500"
             >
               <Radio className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-              {submittingMode === 'broadcast'
+              {submittingMode
                 ? 'Broadcasting...'
-                : `Broadcast to ${form.approxLocation}`}
+                : `Open trip in ${form.approxLocation}`}
             </button>
 
-            <button
-              type="button"
-              disabled={submittingMode !== null || !selectedDriver}
-              onClick={() => handleDispatch('direct')}
-              className="flex-1 h-11 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 text-slate-900 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-amber-500"
-            >
-              <UserCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-              {submittingMode === 'direct'
-                ? 'Assigning...'
-                : selectedDriver
-                ? `Assign ${selectedDriver.name.split(' ')[0]}`
-                : 'Select Driver to Assign'}
-            </button>
+
           </div>
 
           <p className="text-xs text-slate-500">
-            Broadcast sends to all online drivers in <span className="font-medium text-slate-700">{form.approxLocation}</span> (first to accept wins). Pick a driver on the right to enable Direct Assign.
+            Creates one OPEN trip for eligible drivers in <span className="font-medium text-slate-700">{form.approxLocation}</span>. No driver or device is selected; the first eligible driver to submit the Trip Access OTP claims it.
           </p>
         </form>
       </section>
@@ -378,7 +388,6 @@ export function DispatchTab({
               checked={matchVehicleOnly}
               onChange={(e) => {
                 setMatchVehicleOnly(e.target.checked);
-                setSelectedDriverMobile('');
               }}
               className="rounded border-slate-300 accent-amber-600"
             />
@@ -410,27 +419,14 @@ export function DispatchTab({
             </div>
           ) : (
             onlineDriversInZone.map((driver) => {
-              const isSelected = selectedDriverMobile === driver.mobile;
               const mapsUrl = buildGoogleMapsUrl(driver.lat, driver.lng);
               return (
                 <div
                   key={driver.id}
-                  className={`px-6 py-4 transition-colors ${
-                    isSelected ? 'bg-amber-50/60' : 'hover:bg-slate-50'
-                  }`}
+                  className="px-6 py-4 transition-colors hover:bg-slate-50"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <label className="flex items-start gap-3 cursor-pointer min-w-0 flex-1">
-                      <input
-                        type="radio"
-                        name="direct-assign-driver"
-                        checked={isSelected}
-                        onChange={() =>
-                          setSelectedDriverMobile(isSelected ? '' : driver.mobile)
-                        }
-                        aria-label={`Select ${driver.name} for direct assign`}
-                        className="mt-1 accent-amber-600 shrink-0"
-                      />
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-semibold text-slate-900">
@@ -463,21 +459,7 @@ export function DispatchTab({
                           )}
                         </div>
                       </div>
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedDriverMobile(isSelected ? '' : driver.mobile)
-                      }
-                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                        isSelected
-                          ? 'bg-[#0f172a] text-white'
-                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      {isSelected ? 'Selected' : 'Select'}
-                    </button>
+                    </div>
                   </div>
                 </div>
               );

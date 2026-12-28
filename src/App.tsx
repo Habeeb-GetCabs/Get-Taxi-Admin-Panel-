@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowUpRight } from 'lucide-react';
-import { isFirebaseConfigured } from './firebase.js';
+import { auth, isFirebaseConfigured } from './firebase.js';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import type { Driver, PanelTab, ToastMessage, Trip, VehicleType } from './types';
 import {
   approveDriver,
@@ -13,6 +14,7 @@ import {
   subscribeTrips,
   toggleDriverSuspension,
   updateTripFare,
+  updateTripSettlement,
 } from './services/dataService';
 import {
   computeFleetSummary,
@@ -27,16 +29,14 @@ import { ReassignModal } from './components/ReassignModal';
 import { SetupModal } from './components/SetupModal';
 import { Toast } from './components/Toast';
 
-const AUTH_SESSION_KEY = 'citycab_dispatch_authenticated_v1';
-
 const TAB_TITLES: Record<PanelTab, { title: string; subtitle: string }> = {
   dispatch: {
     title: 'Create Booking & Dispatch',
-    subtitle: 'Pick a zone to see live online drivers, then broadcast or assign directly.',
+    subtitle: 'Create an open trip for eligible drivers in the selected service zone.',
   },
   trips: {
     title: 'Live Trips & Changeable Price',
-    subtitle: 'Real-time dispatch board with inline fare editing, reassignment, and cancellation.',
+    subtitle: 'Real-time open trips with live fare editing, reopening, and cancellation.',
   },
   drivers: {
     title: 'Driver Approvals & Activation Codes',
@@ -45,13 +45,8 @@ const TAB_TITLES: Record<PanelTab, { title: string; subtitle: string }> = {
 };
 
 export default function App() {
-  const [authenticated, setAuthenticated] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem(AUTH_SESSION_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [activeTab, setActiveTab] = useState<PanelTab>('dispatch');
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -78,6 +73,35 @@ export default function App() {
   useEffect(() => {
     const interval = window.setInterval(() => setNowMs(Date.now()), 30000);
     return () => window.clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const firebaseAuth = auth;
+    if (!isFirebaseConfigured || !firebaseAuth) {
+      setAuthReady(true);
+      return;
+    }
+    return onAuthStateChanged(firebaseAuth, async (user) => {
+      if (!user) {
+        setAuthenticated(false);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const token = await user.getIdTokenResult(true);
+        if (token.claims.role === 'admin') {
+          setAuthenticated(true);
+        } else {
+          await signOut(firebaseAuth);
+          setAuthenticated(false);
+        }
+      } catch {
+        await signOut(firebaseAuth);
+        setAuthenticated(false);
+      } finally {
+        setAuthReady(true);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -120,20 +144,11 @@ export default function App() {
   );
 
   const handleLoginSuccess = () => {
-    try {
-      window.sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
-    } catch {
-      // Ignore storage restrictions
-    }
-    setAuthenticated(true);
+    if (!isFirebaseConfigured) setAuthenticated(true);
   };
 
   const handleSignOut = () => {
-    try {
-      window.sessionStorage.removeItem(AUTH_SESSION_KEY);
-    } catch {
-      // Ignore storage restrictions
-    }
+    if (auth) void signOut(auth);
     setAuthenticated(false);
     setActiveTab('dispatch');
   };
@@ -146,15 +161,17 @@ export default function App() {
     approxLocation: string;
     vehicleType: VehicleType;
     fare: number;
+    tariffConfig: Record<string, unknown>;
     assignedDriverMobile: string;
     assignedDriverName: string;
   }) => {
     try {
-      await createTrip(payload);
-      if (payload.assignedDriverMobile) {
-        showToast(`Trip assigned directly to ${payload.assignedDriverName}`);
+      const created = await createTrip(payload);
+      if (created.tripAccessOtp) {
+        try { await navigator.clipboard.writeText(created.tripAccessOtp); } catch { /* OTP remains visible in toast */ }
+        showToast(`Trip created. Access OTP: ${created.tripAccessOtp} (copied if clipboard permission was available)`);
       } else {
-        showToast(`Trip broadcast to ${payload.approxLocation} zone`);
+        showToast(`Trip opened for eligible drivers in ${payload.approxLocation}`);
       }
       setActiveTab('trips');
     } catch (err) {
@@ -186,17 +203,33 @@ export default function App() {
     zone: string
   ) => {
     try {
-      await reassignTrip(tripId, driverMobile, driverName, zone);
-      if (driverMobile) {
-        showToast(`Trip reassigned to ${driverName}`);
+      const tripAccessOtp = await reassignTrip(tripId, '', '', zone);
+      if (tripAccessOtp) {
+        try { await navigator.clipboard.writeText(tripAccessOtp); } catch { /* OTP remains visible in toast */ }
+        showToast(`Trip reopened for ${zone}. New Trip Access OTP: ${tripAccessOtp}`);
       } else {
-        showToast(`Trip broadcast again to ${zone}`);
+        showToast(`Trip reopened for the first eligible driver in ${zone}`);
       }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Could not reassign trip.',
         'error'
       );
+      throw err;
+    }
+  };
+
+  const handleUpdateSettlement = async (tripId: string, settlement: {
+    vendorCommissionAmount: number;
+    driverBalanceAmount: number;
+    vendorCommissionPaid: boolean;
+    driverBalancePaid: boolean;
+  }) => {
+    try {
+      await updateTripSettlement(tripId, settlement);
+      showToast('Settlement details saved');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save settlement.', 'error');
       throw err;
     }
   };
@@ -215,11 +248,10 @@ export default function App() {
   };
 
   const handleApproveDriver = async (driver: Driver): Promise<string> => {
-    const existingCodes = drivers.map((d) => d.activationCode);
-    const code = generateUniqueActivationCode(existingCodes);
+    const previewCode = generateUniqueActivationCode(drivers.map((d) => d.activationCode));
     try {
-      await approveDriver(driver.id, code);
-      showToast(`${driver.name} approved with code ${code}`);
+      const code = await approveDriver(driver.id, previewCode);
+      showToast(`${driver.name} approved. Activation code: ${code}`);
       return code;
     } catch (err) {
       showToast(
@@ -231,11 +263,10 @@ export default function App() {
   };
 
   const handleRegenerateCode = async (driver: Driver): Promise<string> => {
-    const existingCodes = drivers.map((d) => d.activationCode);
-    const code = generateUniqueActivationCode(existingCodes);
+    const previewCode = generateUniqueActivationCode(drivers.map((d) => d.activationCode));
     try {
-      await regenerateDriverCode(driver.id, code);
-      showToast(`New code ${code} generated for ${driver.name}`);
+      const code = await regenerateDriverCode(driver.id, previewCode);
+      showToast(`New activation code for ${driver.name}: ${code}`);
       return code;
     } catch (err) {
       showToast(
@@ -246,16 +277,17 @@ export default function App() {
     }
   };
 
-  const handleToggleSuspension = async (driver: Driver) => {
+  const handleToggleSuspension = async (driver: Driver): Promise<string | null> => {
     const nextStatus = driver.status === 'suspended' ? 'approved' : 'suspended';
     try {
-      await toggleDriverSuspension(driver.id, nextStatus);
+      const activationCode = await toggleDriverSuspension(driver.id, nextStatus);
       showToast(
         nextStatus === 'suspended'
           ? `${driver.name} suspended`
-          : `${driver.name} restored to approved`,
+          : `${driver.name} restored. New activation code: ${activationCode ?? 'contact dispatch'}`,
         'info'
       );
+      return activationCode;
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to update driver status.',
@@ -278,6 +310,10 @@ export default function App() {
     resetPreviewData();
     showToast('Preview data restored to default fleet', 'info');
   };
+
+  if (!authReady) {
+    return <div className="min-h-screen grid place-items-center text-sm text-slate-500">Checking administrator session…</div>;
+  }
 
   if (!authenticated) {
     return (
@@ -410,6 +446,7 @@ export default function App() {
               onUpdateFare={handleUpdateFare}
               onOpenReassign={(trip) => setReassignTarget(trip)}
               onCancelTrip={handleCancelTrip}
+              onUpdateSettlement={handleUpdateSettlement}
               onGoToDispatch={() => setActiveTab('dispatch')}
             />
           )}

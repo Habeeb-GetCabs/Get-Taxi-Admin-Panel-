@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.role == 'admin'; }
+    function isDriver() { return signedIn() && request.auth.token.role == 'driver'; }
+    function driverProfile(uid) {
+      return get(/databases/$(database)/documents/drivers/$(uid)).data;
+    }
+    function approvedDriver(uid) {
+      return isDriver()
+        && request.auth.uid == uid
+        && exists(/databases/$(database)/documents/drivers/$(uid))
+        && driverProfile(uid).status == 'approved'
+        && driverProfile(uid).isActivated == true;
+    }
+
+    match /drivers/{mobile} {
+      allow get: if isAdmin() || (isDriver() && request.auth.uid == mobile);
+      allow list: if isAdmin();
+      allow create, delete: if false;
+      allow update: if isAdmin() || (
+        approvedDriver(mobile)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['isOnline', 'lat', 'lng', 'approxLocation', 'lastLocationUpdate'])
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.isActivated == resource.data.isActivated
+      );
+    }
+
+    match /trips/{tripId} {
+      allow get, list: if isAdmin() || (
+        approvedDriver(request.auth.uid)
+        && (
+          (resource.data.status == 'OPEN'
+            && driverProfile(request.auth.uid).isOnline == true
+            && resource.data.zone == driverProfile(request.auth.uid).approxLocation)
+          || resource.data.driver_uid == request.auth.uid
+        )
+      );
+      allow create, update, delete: if false;
+    }
+
+    match /tripSecrets/{tripId} { allow read, write: if false; }
+    match /activationAttempts/{mobile} { allow read, write: if false; }
+    match /activationCodeReservations/{reservationId} { allow read, write: if false; }
+    match /driverSecrets/{mobile} { allow read, write: if false; }
+    match /tripClaimAttempts/{attemptId} { allow read, write: if false; }
+    match /auditEvents/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
