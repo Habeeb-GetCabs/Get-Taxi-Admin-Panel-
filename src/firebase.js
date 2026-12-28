@@ -9,13 +9,15 @@ export const ZONES = [
 ];
 export const VEHICLE_TYPES = ["Sedan", "SUV", "Hatchback", "Auto"];
 
+// Firebase web configuration for the isolated Get Taxi staging project.
+// These identifiers are public client configuration, not server credentials.
 export const firebaseConfig = {
-  apiKey: "PASTE_YOUR_API_KEY",
-  authDomain: "PASTE_YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "PASTE_YOUR_PROJECT_ID",
-  storageBucket: "PASTE_YOUR_PROJECT_ID.firebasestorage.app",
-  messagingSenderId: "PASTE_YOUR_MESSAGING_SENDER_ID",
-  appId: "PASTE_YOUR_APP_ID",
+  apiKey: "AIzaSyDpS1DkjPYK1N7qeeZtwaZ4x061DkZArRg",
+  authDomain: "taxi-staging-288d3.firebaseapp.com",
+  projectId: "taxi-staging-288d3",
+  storageBucket: "taxi-staging-288d3.firebasestorage.app",
+  messagingSenderId: "574881694137",
+  appId: "1:574881694137:web:3fd89ddcbf7abf7af6b668",
 };
 
 export const isFirebaseConfigured = Boolean(
