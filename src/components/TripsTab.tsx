@@ -274,6 +274,7 @@ export function TripsTab({
                 const cancellable = canCancelTrip(trip.status);
 
                 return (
+                  <>
                   <tr
                     key={trip.id}
                     className="hover:bg-slate-50/80 transition-colors align-top"
@@ -544,6 +545,7 @@ export function TripsTab({
                       </td>
                     </tr>
                   )}
+                  </>
                 );
               })
             )}
