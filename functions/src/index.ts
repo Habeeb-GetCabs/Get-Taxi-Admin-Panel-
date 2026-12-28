@@ -410,38 +410,6 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
 export const rejectTrip = onCall({ region: REGION, maxInstances: 50 }, async (request) => {
   const driverUid = requireDriver(request);
   const data = requireObject(request.data, "Trip rejection");
-  if (action === "updateSettlement") {
-    const tripId = clean(data.tripId, 128);
-    if (!tripId) return fail("invalid-argument", "Trip ID is required.");
-    const vendorCommissionAmount = requireMoney(data.vendorCommissionAmount, "vendorCommissionAmount");
-    const driverBalanceAmount = requireMoney(data.driverBalanceAmount, "driverBalanceAmount");
-    if (typeof data.vendorCommissionPaid !== "boolean" || typeof data.driverBalancePaid !== "boolean") {
-      return fail("invalid-argument", "Both settlement payment confirmations must be boolean values.");
-    }
-    const vendorCommissionPaid = data.vendorCommissionPaid;
-    const driverBalancePaid = data.driverBalancePaid;
-    const settlementStatus = vendorCommissionPaid && driverBalancePaid ? "SETTLED"
-      : vendorCommissionPaid || driverBalancePaid ? "PARTIAL" : "PENDING";
-    const settlementRef = db.collection("trips").doc(tripId);
-    await db.runTransaction(async (tx) => {
-      const snap = await tx.get(settlementRef);
-      if (!snap.exists) fail("not-found", "Trip not found.");
-      if (snap.get("status") !== "COMPLETED") fail("failed-precondition", "Settlement can only be updated for a completed trip.");
-      tx.update(settlementRef, {
-        vendor_commission_amount: vendorCommissionAmount,
-        driver_balance_amount: driverBalanceAmount,
-        vendor_commission_paid: vendorCommissionPaid,
-        driver_balance_paid: driverBalancePaid,
-        settlement_status: settlementStatus,
-        settlement_updated_at: FieldValue.serverTimestamp(),
-        settlement_updated_by: adminUid,
-        updated_at: FieldValue.serverTimestamp()
-      });
-    });
-    await audit(adminUid, "TRIP_SETTLEMENT_UPDATED", tripId);
-    return { success: true, settlementStatus };
-  }
-
   const tripId = clean(data.tripId, 128);
   if (!tripId) return fail("invalid-argument", "Trip ID is required.");
   const driverRef = db.collection("drivers").doc(driverUid);
@@ -549,6 +517,39 @@ export const adminManage = onCall({ region: REGION, maxInstances: 20 }, async (r
   const adminUid = requireAdmin(request);
   const data = requireObject(request.data, "Admin action");
   const action = clean(data.action, 32);
+
+  if (action === "updateSettlement") {
+    const tripId = clean(data.tripId, 128);
+    if (!tripId) return fail("invalid-argument", "Trip ID is required.");
+    const vendorCommissionAmount = requireMoney(data.vendorCommissionAmount, "vendorCommissionAmount");
+    const driverBalanceAmount = requireMoney(data.driverBalanceAmount, "driverBalanceAmount");
+    if (typeof data.vendorCommissionPaid !== "boolean" || typeof data.driverBalancePaid !== "boolean") {
+      return fail("invalid-argument", "Both settlement payment confirmations must be boolean values.");
+    }
+    const vendorCommissionPaid = data.vendorCommissionPaid;
+    const driverBalancePaid = data.driverBalancePaid;
+    const settlementStatus = vendorCommissionPaid && driverBalancePaid ? "SETTLED"
+      : vendorCommissionPaid || driverBalancePaid ? "PARTIAL" : "PENDING";
+    const settlementRef = db.collection("trips").doc(tripId);
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(settlementRef);
+      if (!snap.exists) fail("not-found", "Trip not found.");
+      if (snap.get("status") !== "COMPLETED") fail("failed-precondition", "Settlement can only be updated for a completed trip.");
+      tx.update(settlementRef, {
+        vendor_commission_amount: vendorCommissionAmount,
+        driver_balance_amount: driverBalanceAmount,
+        vendor_commission_paid: vendorCommissionPaid,
+        driver_balance_paid: driverBalancePaid,
+        settlement_status: settlementStatus,
+        settlement_updated_at: FieldValue.serverTimestamp(),
+        settlement_updated_by: adminUid,
+        updated_at: FieldValue.serverTimestamp()
+      });
+    });
+    await audit(adminUid, "TRIP_SETTLEMENT_UPDATED", tripId);
+    return { success: true, settlementStatus };
+  }
+
 
   if (["approveDriver", "suspendDriver", "reactivateDriver"].includes(action)) {
     const mobile = clean(data.mobile, 10).replace(/\D/g, "");
