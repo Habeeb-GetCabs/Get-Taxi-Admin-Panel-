@@ -86,6 +86,40 @@ function requireMoney(value: unknown, label: string): number {
   return Math.round(amount * 100) / 100;
 }
 
+function requireDistanceTariff(value: unknown): { baseFare: number; perKm: number; waitingPerMinute: number; minimumFare: number } {
+  const config = requireObject(value, "tariff_config");
+  if (clean(config.mode, 32) !== "distance") {
+    return fail("invalid-argument", "Only the distance tariff mode is currently supported by the driver meter.");
+  }
+  if (config.currency !== undefined && clean(config.currency, 8).toUpperCase() !== "INR") {
+    return fail("invalid-argument", "Trip tariff currency must be INR.");
+  }
+  const read = (key: string, required: boolean): number => {
+    const raw = config[key];
+    if (raw === undefined && !required) return 0;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > 1_000_000) {
+      return fail("invalid-argument", "Trip tariff " + key + " must be a non-negative INR number.");
+    }
+    return raw;
+  };
+  return {
+    baseFare: read("baseFare", true),
+    perKm: read("perKm", true),
+    waitingPerMinute: read("waitingPerMinute", false),
+    minimumFare: read("minimumFare", false)
+  };
+}
+
+function calculateDistanceFare(
+  tariff: { baseFare: number; perKm: number; waitingPerMinute: number; minimumFare: number },
+  distanceMeters: number,
+  waitingSeconds: number
+): number {
+  const distanceFare = tariff.baseFare + (distanceMeters / 1000) * tariff.perKm;
+  const waitingFare = (waitingSeconds / 60) * tariff.waitingPerMinute;
+  return Math.round(Math.max(tariff.minimumFare, distanceFare + waitingFare) * 100) / 100;
+}
+
 function audit(actorUid: string, action: string, tripId?: string, driverUid?: string) {
   return db.collection("auditEvents").add({
     actorUid, action, tripId: tripId ?? null, driverUid: driverUid ?? null,
@@ -213,6 +247,7 @@ export const createTrip = onCall({ region: REGION, maxInstances: 30 }, async (re
   const zone = clean(data.zone, 80);
   const tariffConfig = requireObject(data.tariff_config, "tariff_config");
   if (Object.keys(tariffConfig).length === 0) return fail("invalid-argument", "A non-empty per-trip tariff_config is required.");
+  requireDistanceTariff(tariffConfig);
   if (!customerName || !/^\+?[0-9 ()-]{7,20}$/.test(customerPhone) || !pickupAddress || !dropAddress || !vehicleType || !zone) {
     return fail("invalid-argument", "Customer, route and vehicle details are required.");
   }
@@ -335,7 +370,31 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
     if (nextStatus === "COMPLETED") patch.completed_at = FieldValue.serverTimestamp();
     if (nextStatus === "COMPLETED") {
       if (data.finalFare === undefined) fail("invalid-argument", "A final metered fare is required to complete this trip.");
-      patch.final_fare = requireMoney(data.finalFare, "finalFare");
+      const finalFare = requireMoney(data.finalFare, "finalFare");
+      const tariff = requireDistanceTariff(snap.get("tariff_config"));
+      const evidence = requireObject(data.meterEvidence, "meterEvidence");
+      const distanceMeters = evidence.distanceMeters;
+      const waitingSeconds = evidence.waitingSeconds;
+      const acceptedPoints = evidence.acceptedPoints;
+      if (typeof distanceMeters !== "number" || !Number.isFinite(distanceMeters) || distanceMeters < 0 || distanceMeters > 1_000_000_000 ||
+          typeof waitingSeconds !== "number" || !Number.isSafeInteger(waitingSeconds) || waitingSeconds < 0 || waitingSeconds > 2_592_000 ||
+          typeof acceptedPoints !== "number" || !Number.isSafeInteger(acceptedPoints) || acceptedPoints < 1 || acceptedPoints > 2_000_000) {
+        fail("invalid-argument", "Trip meter evidence is missing or outside supported limits.");
+      }
+      const serverCalculatedFare = calculateDistanceFare(tariff, distanceMeters, waitingSeconds);
+      if (Math.abs(serverCalculatedFare - finalFare) > 0.01) {
+        fail("failed-precondition", "Submitted fare does not match the server recalculation from the reported meter totals.");
+      }
+      patch.final_fare = serverCalculatedFare;
+      patch.meter_evidence = {
+        distance_meters: distanceMeters,
+        waiting_seconds: waitingSeconds,
+        accepted_points: acceptedPoints,
+        driver_submitted_fare: finalFare,
+        server_recalculated_fare: serverCalculatedFare,
+        verification: "server_recalculated_from_driver_reported_totals",
+        recorded_at: FieldValue.serverTimestamp()
+      };
     }
     tx.update(tripRef, patch);
   });
