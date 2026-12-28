@@ -381,15 +381,18 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
           typeof acceptedPoints !== "number" || !Number.isSafeInteger(acceptedPoints) || acceptedPoints < 1 || acceptedPoints > 2_000_000) {
         fail("invalid-argument", "Trip meter evidence is missing or outside supported limits.");
       }
-      const serverCalculatedFare = calculateDistanceFare(tariff, distanceMeters, waitingSeconds);
+      const validatedDistanceMeters = distanceMeters as number;
+      const validatedWaitingSeconds = waitingSeconds as number;
+      const validatedAcceptedPoints = acceptedPoints as number;
+      const serverCalculatedFare = calculateDistanceFare(tariff, validatedDistanceMeters, validatedWaitingSeconds);
       if (Math.abs(serverCalculatedFare - finalFare) > 0.01) {
         fail("failed-precondition", "Submitted fare does not match the server recalculation from the reported meter totals.");
       }
       patch.final_fare = serverCalculatedFare;
       patch.meter_evidence = {
-        distance_meters: distanceMeters,
-        waiting_seconds: waitingSeconds,
-        accepted_points: acceptedPoints,
+        distance_meters: validatedDistanceMeters,
+        waiting_seconds: validatedWaitingSeconds,
+        accepted_points: validatedAcceptedPoints,
         driver_submitted_fare: finalFare,
         server_recalculated_fare: serverCalculatedFare,
         verification: "server_recalculated_from_driver_reported_totals",
