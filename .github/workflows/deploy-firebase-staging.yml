@@ -1,0 +1,56 @@
+name: Deploy Get Taxi Firebase Staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_project:
+        description: "Type the exact staging project ID to prevent deploying elsewhere"
+        required: true
+        type: string
+      confirm_blaze:
+        description: "Confirm the Firebase project is already on Blaze and you approve deploying Cloud Functions (which can incur charges)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-staging:
+    if: ${{ inputs.confirm_project == 'taxi-staging-288d3' && inputs.confirm_blaze == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: integration/secure-firestore-contract
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate staging service account
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_STAGING_SERVICE_ACCOUNT }}
+        run: |
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || { echo "Missing FIREBASE_STAGING_SERVICE_ACCOUNT repository secret"; exit 1; }
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-staging-sa.json"
+          PROJECT_ID="$(node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));process.stdout.write(j.project_id||'')" "$RUNNER_TEMP/firebase-staging-sa.json")"
+          test "$PROJECT_ID" = "taxi-staging-288d3" || { echo "Service account project_id mismatch"; exit 1; }
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-staging-sa.json" >> "$GITHUB_ENV"
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      - name: Install and build Cloud Functions
+        run: |
+          npm install --prefix functions
+          npm --prefix functions run build
+
+      - name: Verify deployment target
+        run: firebase projects:list --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const ok=(j.result||[]).some(p=>p.projectId==='taxi-staging-288d3');if(!ok)process.exit(1);console.log('Verified staging project taxi-staging-288d3')})"
+
+      - name: Deploy Functions, Firestore rules and indexes to staging only
+        run: firebase deploy --only functions,firestore:rules,firestore:indexes --project taxi-staging-288d3 --non-interactive
