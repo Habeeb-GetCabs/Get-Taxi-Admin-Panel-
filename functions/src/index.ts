@@ -333,7 +333,10 @@ export const advanceTrip = onCall({ region: REGION, maxInstances: 50 }, async (r
     if (nextStatus === "ARRIVED") patch.arrived_at = FieldValue.serverTimestamp();
     if (nextStatus === "STARTED") patch.started_at = FieldValue.serverTimestamp();
     if (nextStatus === "COMPLETED") patch.completed_at = FieldValue.serverTimestamp();
-    if (nextStatus === "COMPLETED" && data.finalFare !== undefined) patch.final_fare = requireMoney(data.finalFare, "finalFare");
+    if (nextStatus === "COMPLETED") {
+      if (data.finalFare === undefined) fail("invalid-argument", "A final metered fare is required to complete this trip.");
+      patch.final_fare = requireMoney(data.finalFare, "finalFare");
+    }
     tx.update(tripRef, patch);
   });
   await audit(driverUid, "TRIP_" + nextStatus, tripId, driverUid);
