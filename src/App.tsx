@@ -14,6 +14,7 @@ import {
   subscribeTrips,
   toggleDriverSuspension,
   updateTripFare,
+  updateTripSettlement,
 } from './services/dataService';
 import {
   computeFleetSummary,
@@ -214,6 +215,21 @@ export default function App() {
         err instanceof Error ? err.message : 'Could not reassign trip.',
         'error'
       );
+      throw err;
+    }
+  };
+
+  const handleUpdateSettlement = async (tripId: string, settlement: {
+    vendorCommissionAmount: number;
+    driverBalanceAmount: number;
+    vendorCommissionPaid: boolean;
+    driverBalancePaid: boolean;
+  }) => {
+    try {
+      await updateTripSettlement(tripId, settlement);
+      showToast('Settlement details saved');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save settlement.', 'error');
       throw err;
     }
   };
@@ -430,6 +446,7 @@ export default function App() {
               onUpdateFare={handleUpdateFare}
               onOpenReassign={(trip) => setReassignTarget(trip)}
               onCancelTrip={handleCancelTrip}
+              onUpdateSettlement={handleUpdateSettlement}
               onGoToDispatch={() => setActiveTab('dispatch')}
             />
           )}
