@@ -95,6 +95,11 @@ function mapTripDoc(id: string, data: DocumentData): Trip {
       : 'Sedan') as VehicleType,
     fare: Number.isFinite(Number(data.fare)) ? Number(data.fare) : 0,
     tariffConfig: data.tariff_config && typeof data.tariff_config === 'object' ? data.tariff_config as Record<string, unknown> : undefined,
+    vendorCommissionAmount: Number.isFinite(Number(data.vendor_commission_amount)) ? Number(data.vendor_commission_amount) : 0,
+    driverBalanceAmount: Number.isFinite(Number(data.driver_balance_amount)) ? Number(data.driver_balance_amount) : 0,
+    vendorCommissionPaid: data.vendor_commission_paid === true,
+    driverBalancePaid: data.driver_balance_paid === true,
+    settlementStatus: (['PENDING', 'PARTIAL', 'SETTLED'].includes(String(data.settlement_status)) ? String(data.settlement_status) : 'PENDING') as Trip['settlementStatus'],
     status: (
       ['searching', 'accepted', 'arrived', 'started', 'completed', 'cancelled'].includes(status)
         ? status
@@ -311,6 +316,31 @@ export async function reassignTrip(
     )
   );
   return null;
+}
+
+export interface TripSettlementInput {
+  vendorCommissionAmount: number;
+  driverBalanceAmount: number;
+  vendorCommissionPaid: boolean;
+  driverBalancePaid: boolean;
+}
+
+export async function updateTripSettlement(tripId: string, settlement: TripSettlementInput): Promise<void> {
+  if (isFirebaseConfigured && db) {
+    await callBackend('adminManage', {
+      action: 'updateSettlement',
+      tripId,
+      ...settlement,
+    });
+    return;
+  }
+  const status = settlement.vendorCommissionPaid && settlement.driverBalancePaid
+    ? 'SETTLED'
+    : settlement.vendorCommissionPaid || settlement.driverBalancePaid ? 'PARTIAL' : 'PENDING';
+  const trips = loadPreviewTrips();
+  savePreviewTrips(trips.map((trip) => trip.id === tripId
+    ? { ...trip, ...settlement, settlementStatus: status }
+    : trip));
 }
 
 export async function cancelTrip(tripId: string): Promise<void> {
